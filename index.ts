@@ -227,14 +227,25 @@ function releaseScanLock(token: string): void {
   try { rmSync(lock, { recursive: true, force: true }) } catch {}
 }
 
-function debugLogLine(msg: string): void {
+const LOG_MAX_BYTES = 5 * 1024 * 1024
+
+export function debugLogLine(
+  msg: string,
+  logPath: string = join(configDir(), LOG),
+  maxBytes: number = LOG_MAX_BYTES,
+): void {
   try {
-    appendFileSync(join(configDir(), LOG), `[${new Date().toISOString()}] [pid=${process.pid}] ${msg}\n`)
+    try {
+      if (existsSync(logPath) && statSync(logPath).size >= maxBytes) {
+        renameSync(logPath, `${logPath}.1`)
+      }
+    } catch {}
+    appendFileSync(logPath, `[${new Date().toISOString()}] [pid=${process.pid}] ${msg}\n`)
   } catch {}
 }
 
-function isSessionID(v: unknown): v is string {
-  return typeof v === "string" && /^ses_[A-Za-z0-9]+$/.test(v)
+export function isSessionID(v: unknown): v is string {
+  return typeof v === "string" && /^ses_[A-Za-z0-9_-]+$/.test(v)
 }
 
 function goalFilePath(sessionID: string): string | null {
@@ -302,14 +313,15 @@ function writeFileAtomic(path: string, content: string): void {
   }
 }
 
-function saveGoalFile(path: string, gf: GoalFile): void {
-  // My scan owns lastNudgeAt/digestSince, so I adopt whatever is on disk now
-  // instead of clobbering an update that landed after this copy was loaded.
-  // Side effect: writes the whole file atomically; failures propagate.
+export function saveGoalFile(path: string, gf: GoalFile): void {
+  // My scan owns lastNudgeAt/digestSince/nudgeStreak, so I adopt whatever is
+  // on disk now instead of clobbering an update that landed after this copy was
+  // loaded. Side effect: writes the whole file atomically; failures propagate.
   const fresh = loadGoalFile(path)
   if (fresh) {
     if (typeof fresh.lastNudgeAt === "number") gf.lastNudgeAt = fresh.lastNudgeAt
     if (fresh.digestSince === null || typeof fresh.digestSince === "number") gf.digestSince = fresh.digestSince
+    if (typeof fresh.nudgeStreak === "number") gf.nudgeStreak = fresh.nudgeStreak
   }
   gf.updatedAt = new Date().toISOString()
   writeFileAtomic(path, JSON.stringify(gf, null, 2))
