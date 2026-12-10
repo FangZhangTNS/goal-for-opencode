@@ -1,6 +1,6 @@
 # goal-for-opencode
 
-Version: 1.3.0
+Version: 1.4.0
 Tested with: opencode v2.4.6 (V2 plugin API)
 Repository: https://github.com/FangZhangTNS/goal-for-opencode
 
@@ -55,6 +55,18 @@ plugin entry with options:
 }
 ```
 
+The dialog cannot wait forever. Set `approvalTimeout` in the same options
+block to change the limit:
+
+```jsonc
+{ "package": "./plugins/goal-for-opencode", "options": { "approvalTimeout": "15m" } }
+```
+
+It accepts the same duration forms as `nudgeEvery`, defaults to 10 minutes,
+and values outside 5m..60m are clamped into that range. When the timeout
+elapses I reject the pending request, return a normal cancelled result, and
+write nothing; the model is told not to retry.
+
 `requireApproval` is my own option, not a permission rule. I read it when the
 plugin loads. The permission action is `goal_create`, so a configured `deny`
 for that action still blocks creation whether the gate is on or off, and a
@@ -98,7 +110,7 @@ none of my code is a shell command.
 3. Restart every OpenCode process you use: the desktop app and any
    `opencode serve` or CLI service.
 4. Check `<config>/goal-for-opencode-debug.log`:
-   - `[INIT] goal-for-opencode v1.3.0 loaded` missing: I did not load.
+   - `[INIT] goal-for-opencode v1.4.0 loaded` missing: I did not load.
      Check the path, the file, and the V2 plugin API requirement above.
    - First line present but `[INIT] tool=goal registered` missing: I loaded
      but the tool registration failed. Look for a following `[INIT-FAIL]`
@@ -152,9 +164,10 @@ that wants the nudges to stop can close a GOAL it did not finish.
 ## Behavior
 
 - With approval on (the default), `goal` create waits for the user's
-  permission decision in the client and writes the GOAL file only after the
-  user approves it. `done` never asks, and `requireApproval: false` turns the
-  create gate off.
+  permission decision, at most `approvalTimeout` (default 10m, clamped to
+  5m..60m), and writes the GOAL file only after the user approves it. A
+  rejection or a timeout returns a normal cancelled result. `done` never asks,
+  and `requireApproval: false` turns the create gate off.
 - I scan every 60 s per plugin instance, and at most once per 15 s across
   all instances.
 - I nudge at most once per session per 10 minutes by default. The agent can
@@ -293,6 +306,9 @@ them with the tool, or edit the session JSON by hand.
 
 ## Changes
 
+- 1.4.0 - added the approval timeout: `approvalTimeout` defaults to 10
+  minutes and is clamped to 5m..60m. On expiry I reject the pending request,
+  return a cancelled result, and open nothing.
 - 1.3.0 - GOAL creation now needs the user's approval by default: `create`
   escalates to a `goal_create` permission prompt and writes nothing until the
   user approves; a rejection returns a cancelled result instead of a tool

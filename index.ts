@@ -1,6 +1,6 @@
 import { Plugin } from "@opencode/plugin"
 
-import { DEFAULT_EVERY_MS, formatEvery, parseNudgeEvery, resolveCooldownMs } from "./nudge"
+import { DEFAULT_EVERY_MS, formatEvery, parseNudgeEvery, resolveApprovalTimeoutMs, resolveCooldownMs } from "./nudge"
 
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
@@ -26,7 +26,7 @@ import { join } from "node:path"
 // Free-form fields (target, doneCriteria, plan, evidence) accept any language;
 // I keep the tool definition itself English-only.
 
-const VERSION = "1.3.0"
+const VERSION = "1.4.0"
 const LOG = "goal-for-opencode-debug.log"
 const SESSIONS_DIRNAME = "goal-for-opencode-sessions"
 const SCAN_INTERVAL_MS = 60000
@@ -84,6 +84,13 @@ interface PermissionEvaluation {
   message?: string
 }
 
+interface PermissionRequest {
+  readonly id: string
+  readonly action: string
+  readonly resources: readonly string[]
+  readonly metadata?: Record<string, unknown>
+}
+
 interface PermissionCtx {
   assert(input: {
     sessionID: string
@@ -94,10 +101,31 @@ interface PermissionCtx {
     metadata?: Record<string, unknown>
     source?: { type: "tool"; messageID: string; id: string }
   }): Promise<void>
+  list(input: { sessionID: string }): Promise<readonly PermissionRequest[]>
+  reply(input: { sessionID: string; requestID: string; decision: "once" | "always" | "reject" }): Promise<void>
   hook(
     name: "evaluate",
     handler: (event: PermissionEvaluation) => void | Promise<void>,
   ): Promise<{ dispose(): Promise<void> }>
+}
+
+// After a timeout the assert call is still waiting for a reply. I reject the
+// matching pending request so the dialog cannot outlive the tool call; a
+// missing request is fine because the user may have just answered it.
+async function cancelPendingApproval(perm: PermissionCtx, sessionID: string): Promise<void> {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    try {
+      const pending = await perm.list({ sessionID })
+      const request = pending.find(
+        (r) => r.action === APPROVAL_ACTION && r.metadata?.["source"] === APPROVAL_MARKER,
+      )
+      if (request) {
+        await perm.reply({ sessionID, requestID: request.id, decision: "reject" })
+        return
+      }
+    } catch {}
+    await new Promise((resolve) => setTimeout(resolve, 200))
+  }
 }
 
 // The permission prompt gets a short human summary; the full plan stays in the
@@ -689,6 +717,7 @@ export default Plugin.define({
     // { "package": "./plugins/goal-for-opencode", "options": { "requireApproval": false } }
     const options = ctx.options ?? {}
     const requireApproval = options["requireApproval"] !== false
+    const approvalTimeoutMs = resolveApprovalTimeoutMs(options["approvalTimeout"])
     let approvalHook: { dispose(): Promise<void> } | undefined
     let approvalReady = false
     if (requireApproval) {
@@ -702,7 +731,7 @@ export default Plugin.define({
           event.message = goalApprovalMessage(event.metadata)
         })
         approvalReady = true
-        debugLogLine("[INIT] GOAL approval required (permission hook armed)")
+        debugLogLine(`[INIT] GOAL approval required (permission hook armed, timeout=${formatEvery(approvalTimeoutMs)})`)
       } catch (e) {
         debugLogLine(`[INIT-FAIL] approval hook failed: ${String(e).slice(0, 200)}`)
       }
@@ -778,15 +807,22 @@ export default Plugin.define({
               const agent = typeof toolCtx["agent"] === "string" ? (toolCtx["agent"] as string) : undefined
               const messageID = typeof toolCtx["messageID"] === "string" ? (toolCtx["messageID"] as string) : ""
               const callID = typeof toolCtx["id"] === "string" ? (toolCtx["id"] as string) : ""
+              const approval = cx.permission.assert({
+                sessionID,
+                agent,
+                action: APPROVAL_ACTION,
+                resources: [target],
+                metadata: { source: APPROVAL_MARKER, target, doneCriteria, plan },
+                source: messageID && callID ? { type: "tool", messageID, id: callID } : undefined,
+              })
+              let timeoutTimer: ReturnType<typeof setTimeout> | undefined
+              const timeout = new Promise<"timeout">((resolve) => {
+                timeoutTimer = setTimeout(() => resolve("timeout"), approvalTimeoutMs)
+              })
+              let timedOut = false
               try {
-                await cx.permission.assert({
-                  sessionID,
-                  agent,
-                  action: APPROVAL_ACTION,
-                  resources: [target],
-                  metadata: { source: APPROVAL_MARKER, target, doneCriteria, plan },
-                  source: messageID && callID ? { type: "tool", messageID, id: callID } : undefined,
-                })
+                const outcome = await Promise.race([approval.then(() => "approved" as const), timeout])
+                timedOut = outcome === "timeout"
               } catch (e) {
                 // A user's rejection is a decision, not a failure: I return a
                 // normal cancelled result and leave the session free to stop
@@ -798,6 +834,15 @@ export default Plugin.define({
                 }
                 debugLogLine(`[APPROVAL-REJECT] ${sessionID} err=${String(e).slice(0, 160)}`)
                 throw e
+              } finally {
+                if (timeoutTimer) clearTimeout(timeoutTimer)
+              }
+              if (timedOut) {
+                // I reject the still-pending request so the dialog closes with
+                // the tool call instead of waiting for a user who moved on.
+                await cancelPendingApproval(cx.permission, sessionID)
+                debugLogLine(`[APPROVAL-TIMEOUT] ${sessionID} waited=${formatEvery(approvalTimeoutMs)}`)
+                return { content: `GOAL creation approval timed out after ${formatEvery(approvalTimeoutMs)}. No GOAL was opened. Do not retry; end the turn and wait for the user.` }
               }
               // Absent means "leave the session throttle alone": a second GOAL in
               // the same session must not silently reset a frequency the caller

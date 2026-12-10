@@ -6,7 +6,18 @@
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { DEFAULT_EVERY_MS, MIN_EVERY_MS, MAX_EVERY_MS, formatEvery, parseNudgeEvery, resolveCooldownMs } from "./nudge.ts"
+import {
+  DEFAULT_APPROVAL_TIMEOUT_MS,
+  DEFAULT_EVERY_MS,
+  MAX_APPROVAL_TIMEOUT_MS,
+  MAX_EVERY_MS,
+  MIN_APPROVAL_TIMEOUT_MS,
+  MIN_EVERY_MS,
+  formatEvery,
+  parseNudgeEvery,
+  resolveApprovalTimeoutMs,
+  resolveCooldownMs,
+} from "./nudge.ts"
 
 test("durations parse to milliseconds", () => {
   assert.equal(parseNudgeEvery("10m"), 600000)
@@ -51,6 +62,19 @@ test("the stored value resolves to a cooldown, with off as null", () => {
   assert.equal(resolveCooldownMs(3600000), 3600000)
   assert.equal(resolveCooldownMs(1), MIN_EVERY_MS)
   assert.equal(resolveCooldownMs(MAX_EVERY_MS * 2), MAX_EVERY_MS)
+})
+
+test("approval timeout defaults to 10m and clamps to 5m..60m", () => {
+  assert.equal(resolveApprovalTimeoutMs(undefined), DEFAULT_APPROVAL_TIMEOUT_MS)
+  assert.equal(resolveApprovalTimeoutMs("10m"), 10 * 60 * 1000)
+  assert.equal(resolveApprovalTimeoutMs("4m"), MIN_APPROVAL_TIMEOUT_MS)
+  assert.equal(resolveApprovalTimeoutMs("5m"), MIN_APPROVAL_TIMEOUT_MS)
+  assert.equal(resolveApprovalTimeoutMs("90m"), MAX_APPROVAL_TIMEOUT_MS)
+  assert.equal(resolveApprovalTimeoutMs("2h"), MAX_APPROVAL_TIMEOUT_MS)
+  assert.equal(resolveApprovalTimeoutMs("off"), DEFAULT_APPROVAL_TIMEOUT_MS)
+  assert.equal(resolveApprovalTimeoutMs("default"), DEFAULT_APPROVAL_TIMEOUT_MS)
+  assert.equal(resolveApprovalTimeoutMs("30s"), DEFAULT_APPROVAL_TIMEOUT_MS)
+  assert.equal(resolveApprovalTimeoutMs("abc"), DEFAULT_APPROVAL_TIMEOUT_MS)
 })
 
 test("formatting round-trips the advertised forms", () => {

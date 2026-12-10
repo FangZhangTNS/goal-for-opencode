@@ -13,6 +13,13 @@ export const DEFAULT_EVERY_MS = 10 * 60 * 1000
 export const MIN_EVERY_MS = 60 * 1000
 export const MAX_EVERY_MS = 24 * 60 * 60 * 1000
 
+// The approval gate cannot wait forever: a forgotten dialog must release the
+// tool call. The option accepts the same duration forms as nudgeEvery; values
+// outside the range are clamped instead of failing the plugin load.
+export const DEFAULT_APPROVAL_TIMEOUT_MS = 10 * 60 * 1000
+export const MIN_APPROVAL_TIMEOUT_MS = 5 * 60 * 1000
+export const MAX_APPROVAL_TIMEOUT_MS = 60 * 60 * 1000
+
 export type NudgeEvery = number | null
 
 const OFF_WORDS = new Set(["off", "none", "never"])
@@ -87,4 +94,19 @@ export function formatEvery(ms: unknown): string {
   if (m > 0) parts.push(`${m}m`)
   if (s > 0) parts.push(`${s}s`)
   return parts.length > 0 ? parts.join("") : "0s"
+}
+
+// I resolve the configured approval timeout once at plugin load. `default`,
+// `off` and unusable values fall back to ten minutes; usable values outside
+// 5m..60m are clamped so the gate always has a bounded wait.
+export function resolveApprovalTimeoutMs(raw: unknown): number {
+  if (raw === undefined || raw === null || raw === "") return DEFAULT_APPROVAL_TIMEOUT_MS
+  let ms: number | null
+  try {
+    ms = parseNudgeEvery(raw)
+  } catch {
+    return DEFAULT_APPROVAL_TIMEOUT_MS
+  }
+  if (ms === null || ms <= 0) return DEFAULT_APPROVAL_TIMEOUT_MS
+  return Math.min(MAX_APPROVAL_TIMEOUT_MS, Math.max(MIN_APPROVAL_TIMEOUT_MS, ms))
 }
