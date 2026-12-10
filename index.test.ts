@@ -9,7 +9,7 @@ mock.module("@opencode/plugin", () => ({
   },
 }))
 
-const { debugLogLine, goalApprovalMessage, isSessionID, saveGoalFile } = await import("./index")
+const { debugLogLine, goalApprovalMessage, goalDeclinedMessage, goalTimeoutMessage, isSessionID, saveGoalFile } = await import("./index")
 
 describe("goal-for-opencode stability patches", () => {
   test("isSessionID accepts hyphens and underscores and rejects invalid IDs", () => {
@@ -65,6 +65,30 @@ describe("goal-for-opencode stability patches", () => {
     expect(full).toContain("Plan: step one")
     expect(goalApprovalMessage({})).toContain("(no target)")
     expect(goalApprovalMessage({ target: "x", plan: "p".repeat(2000) })).toHaveLength(800)
+  })
+
+  test("approval result copy is English and ranks the fallbacks", () => {
+    const declined = goalDeclinedMessage()
+    expect(declined.split("\n")).toHaveLength(5)
+    expect(declined).toContain("The user declined the approval request")
+    expect(declined).toContain("No GOAL was opened")
+    expect(declined).toContain("not as a failure")
+    expect(declined).toContain("Do not try to create this same GOAL again")
+    expect(declined).toContain("continue the work the user already asked for without a GOAL")
+    expect(declined).toContain("revise the target or the plan")
+    expect(declined).toContain("ask the user why they declined")
+    expect(declined).not.toMatch(/[\u4e00-\u9fff]/)
+
+    const timeout = goalTimeoutMessage(10 * 60 * 1000)
+    expect(timeout.split("\n")).toHaveLength(4)
+    expect(timeout).toContain("timed out after 10m")
+    expect(timeout).toContain("the user may be offline")
+    expect(timeout).toContain("A timeout is not permission to proceed")
+    expect(timeout).toContain("until the user sends another message")
+    expect(timeout).toContain("proceed with the work")
+    expect(timeout).toContain("stop and wait for the user to decide")
+    expect(timeout).toContain("whether to start the task and whether a GOAL is needed")
+    expect(timeout).not.toMatch(/[\u4e00-\u9fff]/)
   })
 
   test("debugLogLine rotates log file when reaching maxBytes", () => {

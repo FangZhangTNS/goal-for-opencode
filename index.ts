@@ -26,7 +26,7 @@ import { join } from "node:path"
 // Free-form fields (target, doneCriteria, plan, evidence) accept any language;
 // I keep the tool definition itself English-only.
 
-const VERSION = "1.4.0"
+const VERSION = "1.4.1"
 const LOG = "goal-for-opencode-debug.log"
 const SESSIONS_DIRNAME = "goal-for-opencode-sessions"
 const SCAN_INTERVAL_MS = 60000
@@ -139,6 +139,31 @@ export function goalApprovalMessage(meta: Record<string, unknown> | undefined): 
   if (doneCriteria) lines.push(`Done when: ${doneCriteria}`)
   if (plan) lines.push(`Plan: ${plan}`)
   return lines.join("\n").slice(0, 800)
+}
+
+// A rejection is a decision, not a failure. I keep the wording in English so
+// the model sees one stable instruction set, and I rank the next steps: keep
+// working without a GOAL first, retry only with a changed target or plan.
+export function goalDeclinedMessage(): string {
+  return [
+    "1. The user declined the approval request to create this GOAL. No GOAL was opened. Treat the decline as a decision, not as a failure of the task.",
+    "2. Do not try to create this same GOAL again, and do not send another approval request for it.",
+    "3. Preferred next step: continue the work the user already asked for without a GOAL. The decline removes GOAL tracking only; it does not cancel the task itself.",
+    "4. If continuing without a GOAL is not suitable, revise the target or the plan so the new GOAL is materially different, then request approval for that new GOAL.",
+    "5. Last resort: ask the user why they declined and whether they still want a GOAL. Do not ask this before trying the preferred or the secondary step.",
+  ].join("\n")
+}
+
+// A timeout is silence, not a rejection. I stop GOAL creation until the user
+// writes again, but I still let the agent continue work the user already
+// approved; an ambiguous request waits for a human decision.
+export function goalTimeoutMessage(ms: number): string {
+  return [
+    `1. Approval to create the GOAL timed out after ${formatEvery(ms)}; the user may be offline or away from the client. No GOAL was opened. Treat the timeout as silence, not as a rejection.`,
+    "2. Do not attempt to create a GOAL again, and do not send another approval request, until the user sends another message. A timeout is not permission to proceed.",
+    "3. If the user has already explicitly requested this task and already approved executing it, proceed with the work without waiting for the approval dialog. The timeout does not revoke a task the user already authorized.",
+    "4. If the user's request is ambiguous, or the user has not clearly asked you to start executing, stop and wait for the user to decide whether to start the task and whether a GOAL is needed for it. Do not start work on your own and do not create a GOAL.",
+  ].join("\n")
 }
 
 function configDir(): string {
@@ -782,7 +807,7 @@ export default Plugin.define({
       await ctx.tool.transform(async (editor) => {
         editor.add({
           name: "goal",
-          description: "GOAL tracker for long tasks. The main agent sets its own GOALs and closes them itself; I never close a GOAL. Actions: create opens a GOAL with target and an optional plan; list shows open GOALs; done closes a GOAL with a stop reason (done, need_human_decision, need_human_action, blocked with evidence); set_children replaces pendingChildIDs after dispatching or reaping subagents; set_nudge changes how often I may nudge this session. On create, also write a short PLAN summary (a todo list of the concrete steps) into the plan field. Creating a GOAL may require the user's approval in the client; if the user rejects it, stop and do not retry automatically. Closing a GOAL never requires approval. While any GOAL is open the session is not finished: never go idle with nothing pending. When the task is expected to idle for a long time (a multi-hour transfer, build or polling wait), pass nudgeEvery such as 2h so the reminder slows down while the GOAL stays open and tracked; closing the GOAL to stop the reminders loses the tracking. If any of the four stop conditions holds (done, need_human_decision, need_human_action, blocked), you must close the GOAL yourself with action done and the matching doneReason before ending the turn. I only prompt; I never close anything.",
+          description: "GOAL tracker for long tasks. The main agent sets its own GOALs and closes them itself; I never close a GOAL. Actions: create opens a GOAL with target and an optional plan; list shows open GOALs; done closes a GOAL with a stop reason (done, need_human_decision, need_human_action, blocked with evidence); set_children replaces pendingChildIDs after dispatching or reaping subagents; set_nudge changes how often I may nudge this session. On create, also write a short PLAN summary (a todo list of the concrete steps) into the plan field. Creating a GOAL may require the user's approval in the client; if the user rejects it, do not retry that GOAL and prefer continuing the work without one. Closing a GOAL never requires approval. While any GOAL is open the session is not finished: never go idle with nothing pending. When the task is expected to idle for a long time (a multi-hour transfer, build or polling wait), pass nudgeEvery such as 2h so the reminder slows down while the GOAL stays open and tracked; closing the GOAL to stop the reminders loses the tracking. If any of the four stop conditions holds (done, need_human_decision, need_human_action, blocked), you must close the GOAL yourself with action done and the matching doneReason before ending the turn. I only prompt; I never close anything.",
           input: GOAL_TOOL_INPUT,
           execute: async (input, context) => {
             const args = (input ?? {}) as Record<string, unknown>
@@ -830,7 +855,7 @@ export default Plugin.define({
                 // and real failures still propagate as errors.
                 if (String(e).includes("DeclinedError")) {
                   debugLogLine(`[APPROVAL-DECLINED] ${sessionID}`)
-                  return { content: "GOAL creation cancelled by the user. No GOAL was opened. Do not retry; end the turn and wait for the user." }
+                  return { content: goalDeclinedMessage() }
                 }
                 debugLogLine(`[APPROVAL-REJECT] ${sessionID} err=${String(e).slice(0, 160)}`)
                 throw e
@@ -842,7 +867,7 @@ export default Plugin.define({
                 // the tool call instead of waiting for a user who moved on.
                 await cancelPendingApproval(cx.permission, sessionID)
                 debugLogLine(`[APPROVAL-TIMEOUT] ${sessionID} waited=${formatEvery(approvalTimeoutMs)}`)
-                return { content: `GOAL creation approval timed out after ${formatEvery(approvalTimeoutMs)}. No GOAL was opened. Do not retry; end the turn and wait for the user.` }
+                return { content: goalTimeoutMessage(approvalTimeoutMs) }
               }
               // Absent means "leave the session throttle alone": a second GOAL in
               // the same session must not silently reset a frequency the caller

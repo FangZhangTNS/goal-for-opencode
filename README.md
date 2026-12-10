@@ -1,6 +1,6 @@
 # goal-for-opencode
 
-Version: 1.4.0
+Version: 1.4.1
 Tested with: opencode v2.4.6 (V2 plugin API)
 Repository: https://github.com/FangZhangTNS/goal-for-opencode
 
@@ -39,8 +39,9 @@ Creating a GOAL is the only action I gate. By default, when the agent calls
 `goal` with `action: "create"`, I escalate the call to an `ask` permission
 check and write nothing until the user approves it in the client. The prompt
 shows the target, the done criteria and the plan. A rejection is a normal
-cancelled result, not an error: the GOAL is never created and the agent is
-told not to retry.
+cancelled result, not an error: the GOAL is never created, the agent is told
+not to retry that GOAL, and the copy ranks the next steps: continue without a
+GOAL first, change the target or plan and retry second, ask the user last.
 
 Closing a GOAL (`action: "done"`) never asks.
 
@@ -65,7 +66,10 @@ block to change the limit:
 It accepts the same duration forms as `nudgeEvery`, defaults to 10 minutes,
 and values outside 5m..60m are clamped into that range. When the timeout
 elapses I reject the pending request, return a normal cancelled result, and
-write nothing; the model is told not to retry.
+write nothing. The copy tells the model the user may be offline, forbids
+another GOAL creation until the user writes, lets it proceed with work the
+user already approved, and waits for a decision when the request was
+ambiguous.
 
 `requireApproval` is my own option, not a permission rule. I read it when the
 plugin loads. The permission action is `goal_create`, so a configured `deny`
@@ -110,7 +114,7 @@ none of my code is a shell command.
 3. Restart every OpenCode process you use: the desktop app and any
    `opencode serve` or CLI service.
 4. Check `<config>/goal-for-opencode-debug.log`:
-   - `[INIT] goal-for-opencode v1.4.0 loaded` missing: I did not load.
+   - `[INIT] goal-for-opencode v1.4.1 loaded` missing: I did not load.
      Check the path, the file, and the V2 plugin API requirement above.
    - First line present but `[INIT] tool=goal registered` missing: I loaded
      but the tool registration failed. Look for a following `[INIT-FAIL]`
@@ -306,6 +310,9 @@ them with the tool, or edit the session JSON by hand.
 
 ## Changes
 
+- 1.4.1 - rewrote the rejection and timeout copy in English with ranked next
+  steps: continue without a GOAL first, change the target or plan second, ask
+  the user last; after a timeout, no new GOAL until the user writes.
 - 1.4.0 - added the approval timeout: `approvalTimeout` defaults to 10
   minutes and is clamped to 5m..60m. On expiry I reject the pending request,
   return a cancelled result, and open nothing.
