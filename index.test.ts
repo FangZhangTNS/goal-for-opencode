@@ -9,7 +9,7 @@ mock.module("@opencode/plugin", () => ({
   },
 }))
 
-const { debugLogLine, isSessionID, saveGoalFile } = await import("./index")
+const { debugLogLine, goalApprovalMessage, isSessionID, saveGoalFile } = await import("./index")
 
 describe("goal-for-opencode stability patches", () => {
   test("isSessionID accepts hyphens and underscores and rejects invalid IDs", () => {
@@ -56,6 +56,15 @@ describe("goal-for-opencode stability patches", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+
+  test("goalApprovalMessage shows the target, criteria and plan but caps long plans", () => {
+    const full = goalApprovalMessage({ target: "Ship v1.3", doneCriteria: "tests green", plan: "step one" })
+    expect(full).toContain("Approve opening GOAL: Ship v1.3")
+    expect(full).toContain("Done when: tests green")
+    expect(full).toContain("Plan: step one")
+    expect(goalApprovalMessage({})).toContain("(no target)")
+    expect(goalApprovalMessage({ target: "x", plan: "p".repeat(2000) })).toHaveLength(800)
   })
 
   test("debugLogLine rotates log file when reaching maxBytes", () => {

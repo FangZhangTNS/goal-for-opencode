@@ -1,7 +1,7 @@
 # goal-for-opencode
 
-Version: 1.2.0
-Tested with: opencode v2.0.30 (V2 plugin API)
+Version: 1.3.0
+Tested with: opencode v2.4.6 (V2 plugin API)
 Repository: https://github.com/FangZhangTNS/goal-for-opencode
 
 I wrote this plugin for my own long OpenCode runs. The agent creates its own
@@ -33,14 +33,48 @@ completion notice wakes the agent too. When a call hangs, I stay out until the
 running mark ages out; I step in when the session is quiet and nothing is
 running.
 
+## Approval
+
+Creating a GOAL is the only action I gate. By default, when the agent calls
+`goal` with `action: "create"`, I escalate the call to an `ask` permission
+check and write nothing until the user approves it in the client. The prompt
+shows the target, the done criteria and the plan. A rejection is a normal
+cancelled result, not an error: the GOAL is never created and the agent is
+told not to retry.
+
+Closing a GOAL (`action: "done"`) never asks.
+
+The gate is on by default. To open GOALs without a prompt, configure the
+plugin entry with options:
+
+```jsonc
+{
+  "plugins": [
+    { "package": "./plugins/goal-for-opencode", "options": { "requireApproval": false } },
+  ],
+}
+```
+
+`requireApproval` is my own option, not a permission rule. I read it when the
+plugin loads. The permission action is `goal_create`, so a configured `deny`
+for that action still blocks creation whether the gate is on or off, and a
+configured `ask` rule still prompts even with my gate off.
+
+I implement the gate with `ctx.permission.hook("evaluate")`: the hook runs
+after the configured rules resolve and raises my action to `ask`. If the hook
+is unavailable, creation fails instead of silently skipping approval.
+
 ## Requirements
 
 I need an OpenCode build that exposes the V2 plugin API (`Plugin.define`,
 `ctx.tool.transform`, `ctx.tool.hook`, `ctx.session.context`,
-`ctx.session.prompt`, `ctx.event.subscribe`). I develop and test against
-opencode v2.0.30; I have no version check of my own, so an older build shows
-up as a failed load (step 4). My import of `@opencode/plugin` is resolved by
-the host; I ship no package.json and you do not run npm install.
+`ctx.session.prompt`, `ctx.event.subscribe`), plus `ctx.permission.assert` and
+`ctx.permission.hook` for approval. I develop and test against opencode
+v2.4.6; I have no version check of my own, so an older build shows up as a
+failed load (step 4). If approval is on and the permission hook is missing,
+creation fails instead of opening an unapproved GOAL. My import of
+`@opencode/plugin` is resolved by the host; I ship no package.json and you do
+not run npm install.
 
 I resolve my config directory as `join(homedir(), ".config", "opencode")` on
 every platform and I never read a custom config path. On Windows that folder
@@ -64,7 +98,7 @@ none of my code is a shell command.
 3. Restart every OpenCode process you use: the desktop app and any
    `opencode serve` or CLI service.
 4. Check `<config>/goal-for-opencode-debug.log`:
-   - `[INIT] goal-for-opencode v1.2.0 loaded` missing: I did not load.
+   - `[INIT] goal-for-opencode v1.3.0 loaded` missing: I did not load.
      Check the path, the file, and the V2 plugin API requirement above.
    - First line present but `[INIT] tool=goal registered` missing: I loaded
      but the tool registration failed. Look for a following `[INIT-FAIL]`
@@ -117,6 +151,10 @@ that wants the nudges to stop can close a GOAL it did not finish.
 
 ## Behavior
 
+- With approval on (the default), `goal` create waits for the user's
+  permission decision in the client and writes the GOAL file only after the
+  user approves it. `done` never asks, and `requireApproval: false` turns the
+  create gate off.
 - I scan every 60 s per plugin instance, and at most once per 15 s across
   all instances.
 - I nudge at most once per session per 10 minutes by default. The agent can
@@ -160,7 +198,8 @@ that wants the nudges to stop can close a GOAL it did not finish.
 I register `goal` as a host tool that the agent calls; I accept five actions:
 
 - `create` + `target` (+ `doneCriteria`, + `plan`, + `nudgeEvery`) - open a
-  GOAL. `plan` holds a short todo list of the concrete steps.
+  GOAL. `plan` holds a short todo list of the concrete steps. The user must
+  approve it in the client unless approval is disabled in the plugin options.
 - `list` - show open GOALs and the current nudge throttle.
 - `done` + `id` + `doneReason` (+ `evidence` when `blocked`) - close a GOAL.
 - `set_children` + `pendingChildIDs` - replace outstanding child session
@@ -210,8 +249,9 @@ session.
 I put my operating rule into the tool description itself: "While any GOAL
 is open the session is not finished: never go idle with nothing pending."
 The same description tells the model that it must close the GOAL itself
-before ending a turn. That text is visible in every session where I am
-loaded, not only in sessions that use GOALs.
+before ending a turn, that creating a GOAL may need the user's approval,
+and that a rejection must not be retried automatically. That text is visible
+in every session where I am loaded, not only in sessions that use GOALs.
 
 The description is a reminder, not an enforcement: I never make the agent
 create a GOAL. If a GOAL must exist for a task, say so in the prompt.
@@ -253,6 +293,11 @@ them with the tool, or edit the session JSON by hand.
 
 ## Changes
 
+- 1.3.0 - GOAL creation now needs the user's approval by default: `create`
+  escalates to a `goal_create` permission prompt and writes nothing until the
+  user approves; a rejection returns a cancelled result instead of a tool
+  error. `done` stays free. Disable the gate with the
+  `requireApproval: false` plugin option. Configured `deny` rules still win.
 - 1.2.0 - fixed the false nudges during background shell waits. I no longer
   look for a `shell` message, which this build never writes: I read the job from
   the shell tool part's `state.metadata` and cancel it with the completion

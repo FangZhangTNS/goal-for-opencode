@@ -26,7 +26,7 @@ import { join } from "node:path"
 // Free-form fields (target, doneCriteria, plan, evidence) accept any language;
 // I keep the tool definition itself English-only.
 
-const VERSION = "1.2.0"
+const VERSION = "1.3.0"
 const LOG = "goal-for-opencode-debug.log"
 const SESSIONS_DIRNAME = "goal-for-opencode-sessions"
 const SCAN_INTERVAL_MS = 60000
@@ -66,6 +66,51 @@ interface GoalFile {
 interface SessionCtx {
   context(input: { sessionID: string }): Promise<unknown>
   prompt(input: { sessionID: string; text: string }): Promise<unknown>
+}
+
+// The approval hook fires for every permission check in the server, so I only
+// touch the action I own and only when the request carries my marker.
+const APPROVAL_ACTION = "goal_create"
+const APPROVAL_MARKER = "goal-for-opencode"
+
+interface PermissionEvaluation {
+  readonly sessionID: string
+  readonly agent?: string
+  readonly action: string
+  readonly resources: readonly string[]
+  readonly metadata?: Record<string, unknown>
+  readonly source?: { type: "tool"; messageID: string; id: string }
+  effect: "allow" | "ask" | "deny"
+  message?: string
+}
+
+interface PermissionCtx {
+  assert(input: {
+    sessionID: string
+    agent?: string
+    action: string
+    resources: string[]
+    save?: string[]
+    metadata?: Record<string, unknown>
+    source?: { type: "tool"; messageID: string; id: string }
+  }): Promise<void>
+  hook(
+    name: "evaluate",
+    handler: (event: PermissionEvaluation) => void | Promise<void>,
+  ): Promise<{ dispose(): Promise<void> }>
+}
+
+// The permission prompt gets a short human summary; the full plan stays in the
+// GOAL file, so I cap this text and never let a long plan flood the dialog.
+export function goalApprovalMessage(meta: Record<string, unknown> | undefined): string {
+  const read = (key: string): string => (typeof meta?.[key] === "string" ? (meta[key] as string).trim() : "")
+  const target = read("target")
+  const doneCriteria = read("doneCriteria")
+  const plan = read("plan")
+  const lines = [`Approve opening GOAL: ${target || "(no target)"}`]
+  if (doneCriteria) lines.push(`Done when: ${doneCriteria}`)
+  if (plan) lines.push(`Plan: ${plan}`)
+  return lines.join("\n").slice(0, 800)
 }
 
 function configDir(): string {
@@ -637,9 +682,33 @@ const GOAL_TOOL_INPUT = {
 export default Plugin.define({
   id: "goal-for-opencode",
   async setup(ctx) {
-    const cx = ctx as unknown as { session: SessionCtx }
+    const cx = ctx as unknown as { session: SessionCtx; permission: PermissionCtx }
     ensureSessionsDir()
     ensureStateDirs()
+    // Approval is on unless the plugin entry explicitly turns it off:
+    // { "package": "./plugins/goal-for-opencode", "options": { "requireApproval": false } }
+    const options = ctx.options ?? {}
+    const requireApproval = options["requireApproval"] !== false
+    let approvalHook: { dispose(): Promise<void> } | undefined
+    let approvalReady = false
+    if (requireApproval) {
+      try {
+        // The base policy is allow, so escalate my own action to ask here. The
+        // hook runs after the rules resolve and before the prompt is published.
+        approvalHook = await cx.permission.hook("evaluate", (event) => {
+          if (event.action !== APPROVAL_ACTION) return
+          if (event.metadata?.["source"] !== APPROVAL_MARKER) return
+          event.effect = "ask"
+          event.message = goalApprovalMessage(event.metadata)
+        })
+        approvalReady = true
+        debugLogLine("[INIT] GOAL approval required (permission hook armed)")
+      } catch (e) {
+        debugLogLine(`[INIT-FAIL] approval hook failed: ${String(e).slice(0, 200)}`)
+      }
+    } else {
+      debugLogLine("[INIT] GOAL approval disabled by options")
+    }
     debugLogLine(`[INIT] goal-for-opencode v${VERSION} loaded. scan=60s cooldown=${formatEvery(DEFAULT_EVERY_MS)} default, per-session override 1m..24h or off`)
 
     // I declare these before registering any hook: my callbacks must never run
@@ -684,7 +753,7 @@ export default Plugin.define({
       await ctx.tool.transform(async (editor) => {
         editor.add({
           name: "goal",
-          description: "GOAL tracker for long tasks. The main agent sets its own GOALs and closes them itself; I never close a GOAL. Actions: create opens a GOAL with target and an optional plan; list shows open GOALs; done closes a GOAL with a stop reason (done, need_human_decision, need_human_action, blocked with evidence); set_children replaces pendingChildIDs after dispatching or reaping subagents; set_nudge changes how often I may nudge this session. On create, also write a short PLAN summary (a todo list of the concrete steps) into the plan field. While any GOAL is open the session is not finished: never go idle with nothing pending. When the task is expected to idle for a long time (a multi-hour transfer, build or polling wait), pass nudgeEvery such as 2h so the reminder slows down while the GOAL stays open and tracked; closing the GOAL to stop the reminders loses the tracking. If any of the four stop conditions holds (done, need_human_decision, need_human_action, blocked), you must close the GOAL yourself with action done and the matching doneReason before ending the turn. I only prompt; I never close anything.",
+          description: "GOAL tracker for long tasks. The main agent sets its own GOALs and closes them itself; I never close a GOAL. Actions: create opens a GOAL with target and an optional plan; list shows open GOALs; done closes a GOAL with a stop reason (done, need_human_decision, need_human_action, blocked with evidence); set_children replaces pendingChildIDs after dispatching or reaping subagents; set_nudge changes how often I may nudge this session. On create, also write a short PLAN summary (a todo list of the concrete steps) into the plan field. Creating a GOAL may require the user's approval in the client; if the user rejects it, stop and do not retry automatically. Closing a GOAL never requires approval. While any GOAL is open the session is not finished: never go idle with nothing pending. When the task is expected to idle for a long time (a multi-hour transfer, build or polling wait), pass nudgeEvery such as 2h so the reminder slows down while the GOAL stays open and tracked; closing the GOAL to stop the reminders loses the tracking. If any of the four stop conditions holds (done, need_human_decision, need_human_action, blocked), you must close the GOAL yourself with action done and the matching doneReason before ending the turn. I only prompt; I never close anything.",
           input: GOAL_TOOL_INPUT,
           execute: async (input, context) => {
             const args = (input ?? {}) as Record<string, unknown>
@@ -700,6 +769,36 @@ export default Plugin.define({
               if (!target) throw new Error("create requires target")
               const doneCriteria = typeof args["doneCriteria"] === "string" ? (args["doneCriteria"] as string) : ""
               const plan = typeof args["plan"] === "string" ? (args["plan"] as string).trim() : ""
+              // The user approves a new GOAL in the client before I persist it.
+              // Closing a GOAL never passes through here, so `done` stays free.
+              if (requireApproval && !approvalReady) {
+                throw new Error("GOAL approval is enabled but the permission hook is unavailable in this build; refusing to open a GOAL")
+              }
+              const toolCtx = context as unknown as Record<string, unknown>
+              const agent = typeof toolCtx["agent"] === "string" ? (toolCtx["agent"] as string) : undefined
+              const messageID = typeof toolCtx["messageID"] === "string" ? (toolCtx["messageID"] as string) : ""
+              const callID = typeof toolCtx["id"] === "string" ? (toolCtx["id"] as string) : ""
+              try {
+                await cx.permission.assert({
+                  sessionID,
+                  agent,
+                  action: APPROVAL_ACTION,
+                  resources: [target],
+                  metadata: { source: APPROVAL_MARKER, target, doneCriteria, plan },
+                  source: messageID && callID ? { type: "tool", messageID, id: callID } : undefined,
+                })
+              } catch (e) {
+                // A user's rejection is a decision, not a failure: I return a
+                // normal cancelled result and leave the session free to stop
+                // instead of surfacing a red tool error. Configured deny rules
+                // and real failures still propagate as errors.
+                if (String(e).includes("DeclinedError")) {
+                  debugLogLine(`[APPROVAL-DECLINED] ${sessionID}`)
+                  return { content: "GOAL creation cancelled by the user. No GOAL was opened. Do not retry; end the turn and wait for the user." }
+                }
+                debugLogLine(`[APPROVAL-REJECT] ${sessionID} err=${String(e).slice(0, 160)}`)
+                throw e
+              }
               // Absent means "leave the session throttle alone": a second GOAL in
               // the same session must not silently reset a frequency the caller
               // set for the whole task.
@@ -1139,6 +1238,10 @@ async function checkLiveness(sessionID: string): Promise<Liveness> {
       }
     })()
 
-    return () => { controller.abort(); clearInterval(timer) }
+    return () => {
+      controller.abort()
+      clearInterval(timer)
+      void approvalHook?.dispose().catch(() => {})
+    }
   },
 })
