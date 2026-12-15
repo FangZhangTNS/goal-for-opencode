@@ -2,7 +2,7 @@
 // Every accepted form must map to the documented milliseconds, and every
 // rejected form must throw: a silent fallback would let a typo pass as a real
 // throttle. The last block pins the gate itself, because that arithmetic decides
-// whether I stay quiet.
+// whether the watchdog stays quiet.
 
 import { test } from "node:test"
 import assert from "node:assert/strict"

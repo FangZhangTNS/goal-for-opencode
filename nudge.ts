@@ -5,8 +5,8 @@
 // here touches the filesystem or the clock, so a test can pin every value.
 //
 // Contract for the value stored as nudgeEveryMs in a session GOAL file:
-//   null     - no override; I fall back to DEFAULT_EVERY_MS
-//   0        - off; I never nudge that session
+//   null     - no override; falls back to DEFAULT_EVERY_MS
+//   0        - off; the plugin never nudges that session
 //   positive - cooldown in ms, kept inside MIN_EVERY_MS..MAX_EVERY_MS
 
 export const DEFAULT_EVERY_MS = 10 * 60 * 1000
@@ -36,10 +36,10 @@ function outOfRange(ms: number): never {
   throw new Error(`nudgeEvery is too large: maximum is 24h, got ${formatEvery(ms)}`)
 }
 
-// I accept the four forms the tool description advertises plus two convenience
+// parseNudgeEvery accepts the four forms the tool description advertises plus two convenience
 // ones: a bare number (minutes) and a number rather than a string, because a
 // model that forgets the quotes would otherwise burn a turn on a retry.
-// I reject anything else on purpose: a silent fallback would hide a typo and
+// It rejects anything else on purpose: a silent fallback would hide a typo and
 // leave the caller believing a throttle is in effect when it is not.
 export function parseNudgeEvery(raw: unknown): NudgeEvery {
   const text = typeof raw === "number" ? String(raw) : typeof raw === "string" ? raw : ""
@@ -71,8 +71,8 @@ export function parseNudgeEvery(raw: unknown): NudgeEvery {
   return ms
 }
 
-// null means "never nudge" (off). I read a corrupt stored value as "no
-// override" rather than as off, so a hand-edited file cannot silently mute me.
+// null means "never nudge" (off). A corrupt stored value is read as "no
+// override" rather than as off, so a hand-edited file cannot silently mute the plugin.
 export function resolveCooldownMs(stored: unknown): number | null {
   if (stored === null || stored === undefined) return DEFAULT_EVERY_MS
   const n = typeof stored === "number" ? stored : NaN
@@ -96,7 +96,7 @@ export function formatEvery(ms: unknown): string {
   return parts.length > 0 ? parts.join("") : "0s"
 }
 
-// I resolve the configured approval timeout once at plugin load. `default`,
+// The configured approval timeout is resolved once at plugin load. `default`,
 // `off` and unusable values fall back to ten minutes; usable values outside
 // 5m..60m are clamped so the gate always has a bounded wait.
 export function resolveApprovalTimeoutMs(raw: unknown): number {

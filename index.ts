@@ -6,25 +6,25 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renam
 import { homedir } from "node:os"
 import { join } from "node:path"
 
-// goal-for-opencode - the GOAL watchdog I use for my own long OpenCode runs.
+// goal-for-opencode - the GOAL watchdog for long OpenCode runs.
 //
-// I keep the GOALs in one file per session and let the main agent create and
-// close them; I never write a status myself. My goal is narrow: when a session
-// with open GOALs stops moving, I send one prompt and let the agent decide
-// whether to continue or to close the GOAL with a stop rule.
+// The plugin keeps the GOALs in one file per session and lets the main agent
+// create and close them; the plugin never writes a status itself. Its goal is
+// narrow: when a session with open GOALs stops moving, the plugin sends one
+// prompt and lets the agent decide whether to continue or to close the GOAL with a stop rule.
 //
-// The four stop rules I accept are done / need_human_decision /
+// The four stop rules the plugin accepts are done / need_human_decision /
 // need_human_action / blocked (with evidence).
 //
-// I nudge a session at most once per ten minutes. The agent can stretch that per
+// The plugin nudges a session at most once per ten minutes. The agent can stretch that per
 // session with the nudgeEvery argument (1m..24h) or switch it off for a wait that
-// something outside me will end. An override lives only while at least one GOAL
+// something outside the plugin will end. An override lives only while at least one GOAL
 // is open, so a later GOAL in the same session cannot inherit an off switch.
 //
-// I store state in ~/.config/opencode/goal-for-opencode-sessions/<sessionID>.json
-// I expose that file only through the `goal` tool below.
+// The plugin stores state in ~/.config/opencode/goal-for-opencode-sessions/<sessionID>.json
+// The plugin exposes that file only through the `goal` tool below.
 // Free-form fields (target, doneCriteria, plan, evidence) accept any language;
-// I keep the tool definition itself English-only.
+// The plugin keeps the tool definition itself English-only.
 
 const VERSION = "1.4.1"
 const LOG = "goal-for-opencode-debug.log"
@@ -58,7 +58,7 @@ interface GoalFile {
   nudgeStreak?: number
   // null = default ten minutes, 0 = off, positive = cooldown in ms
   nudgeEveryMs?: number | null
-  // When I switched the throttle off, so `list` can show how long it has been off.
+  // When the plugin switched the throttle off, so `list` can show how long it has been off.
   nudgeOffAt?: number | null
   goals?: Goal[]
 }
@@ -68,8 +68,8 @@ interface SessionCtx {
   prompt(input: { sessionID: string; text: string }): Promise<unknown>
 }
 
-// The approval hook fires for every permission check in the server, so I only
-// touch the action I own and only when the request carries my marker.
+// The approval hook fires for every permission check in the server, so the plugin
+// only touches the action it owns and only when the request carries its marker.
 const APPROVAL_ACTION = "goal_create"
 const APPROVAL_MARKER = "goal-for-opencode"
 
@@ -109,7 +109,7 @@ interface PermissionCtx {
   ): Promise<{ dispose(): Promise<void> }>
 }
 
-// After a timeout the assert call is still waiting for a reply. I reject the
+// After a timeout the assert call is still waiting for a reply. The plugin rejects
 // matching pending request so the dialog cannot outlive the tool call; a
 // missing request is fine because the user may have just answered it.
 async function cancelPendingApproval(perm: PermissionCtx, sessionID: string): Promise<void> {
@@ -129,7 +129,7 @@ async function cancelPendingApproval(perm: PermissionCtx, sessionID: string): Pr
 }
 
 // The permission prompt gets a short human summary; the full plan stays in the
-// GOAL file, so I cap this text and never let a long plan flood the dialog.
+// GOAL file, so the plugin caps this text and never lets a long plan flood the dialog.
 export function goalApprovalMessage(meta: Record<string, unknown> | undefined): string {
   const read = (key: string): string => (typeof meta?.[key] === "string" ? (meta[key] as string).trim() : "")
   const target = read("target")
@@ -141,8 +141,8 @@ export function goalApprovalMessage(meta: Record<string, unknown> | undefined): 
   return lines.join("\n").slice(0, 800)
 }
 
-// A rejection is a decision, not a failure. I keep the wording in English so
-// the model sees one stable instruction set, and I rank the next steps: keep
+// A rejection is a decision, not a failure. The plugin keeps the wording in English so
+// the model sees one stable instruction set, and ranks the next steps: keep
 // working without a GOAL first, retry only with a changed target or plan.
 export function goalDeclinedMessage(): string {
   return [
@@ -154,8 +154,8 @@ export function goalDeclinedMessage(): string {
   ].join("\n")
 }
 
-// A timeout is silence, not a rejection. I stop GOAL creation until the user
-// writes again, but I still let the agent continue work the user already
+// A timeout is silence, not a rejection. The plugin stops GOAL creation until the user
+// writes again, but still lets the agent continue work the user already
 // approved; an ambiguous request waits for a human decision.
 export function goalTimeoutMessage(ms: number): string {
   return [
@@ -180,10 +180,10 @@ function ensureSessionsDir(): void {
   } catch {}
 }
 
-// I keep the scan lock on disk: the host loads me several times per process
+// The plugin keeps the scan lock on disk: the host loads it several times per process
 // and sometimes in more than one process, so an in-memory flag would not stop
-// two scans from overlapping. Directory creation is atomic everywhere I run;
-// I treat a lock older than 120 s as abandoned.
+// two scans from overlapping. Directory creation is atomic everywhere the plugin runs;
+// the plugin treats a lock older than 120 s as abandoned.
 function scanLockPath(): string {
   return join(configDir(), "goal-for-opencode.scan.lock.d")
 }
@@ -228,7 +228,7 @@ function busyKey(sid: string, callID: string): string {
   return join(busyDir(), safe)
 }
 
-// True while this session has a fresh marker. I delete markers past the stale
+// True while this session has a fresh marker. The function deletes markers past the stale
 // horizon as a side effect, so callers see the same evidence a later sweep
 // would.
 function hasLiveBusy(sid: string): boolean {
@@ -253,7 +253,7 @@ function hasLiveBusy(sid: string): boolean {
   return live
 }
 
-// Deletes every marker of the session. I call this when a call ends without an
+// Deletes every marker of the session. The plugin calls this when a call ends without an
 // id, or when a finished session is pruned.
 function clearBusy(sid: string): void {
   let dir: string[]
@@ -268,8 +268,8 @@ function clearBusy(sid: string): void {
   }
 }
 
-// I return my ownership token on success and null when someone else holds the
-// lock. I pass the token back on release, so overlapping scans of the same
+// Returns an ownership token on success and null when someone else holds the
+// lock. The caller passes the token back on release, so overlapping scans of the same
 // instance can never delete each other's lock. This never throws: every file
 // operation inside is guarded.
 function acquireScanLock(): string | null {
@@ -278,10 +278,10 @@ function acquireScanLock(): string | null {
   try {
     mkdirSync(lock)
   } catch {
-    // Someone holds the lock; I take over only when it looks stale. My takeover
+    // Someone holds the lock; the plugin takes over only when it looks stale. The takeover
     // claims the directory with an atomic rename and re-checks freshness
-    // afterwards: if I caught a lock that had just been re-created, I put it
-    // back and back off instead of double-holding. No recursion, so a failing
+    // afterwards: if the takeover caught a lock that had just been re-created, it puts it
+    // back and backs off instead of double-holding. No recursion, so a failing
     // rename can never overflow the stack.
     let stale = false
     try {
@@ -315,7 +315,7 @@ function acquireScanLock(): string | null {
   return token
 }
 
-// I only let the owner release: a scan that overran the stale window must not
+// Only the owner may release: a scan that overran the stale window must not
 // delete the lock a newer scan now holds. Any other caller is a no-op.
 function releaseScanLock(token: string): void {
   const lock = scanLockPath()
@@ -376,13 +376,13 @@ function loadOrInit(sessionID: string): { path: string; gf: GoalFile } | null {
   return { path, gf }
 }
 
-// I replace GOAL files atomically through a temp file: a reader must never see
+// The plugin replaces GOAL files atomically through a temp file: a reader must never see
 // a half-written file, because a torn read used to look like a missing file
 // and the next write would wipe the history. If Windows blocks the rename with
-// EPERM/EACCES/EBUSY I retry, then fall back to a direct write; only when that
-// also fails do I rethrow.
+// EPERM/EACCES/EBUSY the writer retries, then falls back to a direct write; only when that
+// also fails does it rethrow.
 function writeFileAtomic(path: string, content: string): void {
-  // I make the temp name unique per write: my instances share one pid, so a
+  // The temp name is unique per write: plugin instances share one pid, so a
   // pid-only name would collide between concurrent writers.
   const tmp = `${path}.tmp-${process.pid}-${Math.random().toString(36).slice(2)}`
   try {
@@ -395,7 +395,7 @@ function writeFileAtomic(path: string, content: string): void {
         const code = String((e as { code?: unknown })["code"] ?? "")
         const retryable = code === "EPERM" || code === "EACCES" || code === "EBUSY"
         if (!retryable || attempt >= 2) {
-          // A concurrent reader can block the rename on Windows, so I fall
+          // A concurrent reader can block the rename on Windows, so the writer falls
           // back to a plain write: losing atomicity beats failing the caller.
           try {
             writeFileSync(path, content, "utf-8")
@@ -412,7 +412,7 @@ function writeFileAtomic(path: string, content: string): void {
 }
 
 export function saveGoalFile(path: string, gf: GoalFile): void {
-  // My scan owns lastNudgeAt/digestSince/nudgeStreak, so I adopt whatever is
+  // The scan owns lastNudgeAt/digestSince/nudgeStreak, so saveGoalFile adopts whatever is
   // on disk now instead of clobbering an update that landed after this copy was
   // loaded. Side effect: writes the whole file atomically; failures propagate.
   const fresh = loadGoalFile(path)
@@ -425,7 +425,7 @@ export function saveGoalFile(path: string, gf: GoalFile): void {
   writeFileAtomic(path, JSON.stringify(gf, null, 2))
 }
 
-// My scan owns only digestSince/lastNudgeAt, so I merge those two fields into
+// The scan owns only digestSince/lastNudgeAt/nudgeStreak, so the merge writes those fields into
 // the freshest copy; a goal-tool write landing mid-scan stays untouched. All
 // errors are swallowed: a failed merge costs one grace window at most.
 function mergeWriteScanState(path: string, patch: { digestSince?: number | null; lastNudgeAt?: number; nudgeStreak?: number; nudgeEveryMs?: number | null; nudgeOffAt?: number | null }): void {
@@ -463,7 +463,7 @@ function toArray(msgs: unknown): unknown[] {
 }
 
 // Stringifying a whole history once per registered child is expensive on
-// multi-MB sessions, so I cache by object identity for the scan.
+// multi-MB sessions, so the scan caches by object identity.
 const jsonCache = new WeakMap<object, string>()
 
 function toJsonCached(v: unknown): string {
@@ -482,7 +482,7 @@ function toJsonCached(v: unknown): string {
 }
 
 // V2 carries the role in `type` ("user"/"assistant"/...); V1 used
-// {info:{role}} or a flat `role`. I accept every shape I have seen.
+// {info:{role}} or a flat `role`. The parser accepts every shape seen so far.
 function msgRole(m: unknown): string {
   const o = m as Record<string, unknown> | null
   if (!o || typeof o !== "object") return ""
@@ -495,7 +495,7 @@ function msgRole(m: unknown): string {
 }
 
 // V1 holds parts under `parts`; V2 assistant messages hold them under
-// `content`. I read both.
+// `content`. The parser reads both.
 function msgParts(m: unknown): unknown[] {
   const o = m as Record<string, unknown> | null
   if (!o || typeof o !== "object") return []
@@ -537,12 +537,12 @@ function hasRunningTool(msgs: unknown, n: number): boolean {
 // shell tool returns status "completed" right away and leaves the job state in
 // state.metadata ({status:"running", shellID:"sh_..."}), while the host appends
 // a completion notice carrying {source:"shell", shellID, state} when the job
-// ends and wakes the session on its own. I pair the two, so a pending job reads
+// ends and wakes the session on its own. The detector pairs the two, so a pending job reads
 // as waiting instead of idle. Reading only state.status made every background
 // wait look idle and the watchdog nudged sessions the host was already going to
 // resume.
 //
-// I match the completion notice on its payload, not on the message `type`: the
+// The detector matches the completion notice on its payload, not on the message `type`: the
 // stored row keeps the type outside the payload, and the pairing must survive
 // both shapes. `state` is the tell, because the start marker uses `status`.
 //
@@ -569,7 +569,7 @@ export function liveBackgroundShells(msgs: unknown, maxAgeMs: number, now = Date
       const id = pm["shellID"]
       if (typeof id !== "string" || !id) continue
       // A job whose completion notice never landed must age out like any other
-      // stale marker, so I keep the start time and let the caller cap it.
+      // stale marker, so the detector keeps the start time and lets the caller cap it.
       if (!startedAt.has(id)) startedAt.set(id, messageTime(m) || now)
     }
   }
@@ -586,7 +586,7 @@ function lastUserText(msgs: unknown): string {
   const arr = toArray(msgs)
   for (let i = arr.length - 1; i >= 0; i--) {
     if (msgRole(arr[i]) !== "user") continue
-    // V2 user messages carry the body in a top-level `text` string; I read
+    // V2 user messages carry the body in a top-level `text` string; this helper reads
     // that before falling back to parts.
     const o = arr[i] as Record<string, unknown> | null
     let t = o && typeof o["text"] === "string" ? `${o["text"]}\n` : ""
@@ -598,8 +598,8 @@ function lastUserText(msgs: unknown): string {
 }
 
 const ACTIVE_WINDOW_MS = 10 * 60 * 1000
-// I treat these markers as my own messages: "goal watchdog" is mine, and
-// "auto retry" comes from another plugin of mine that also injects prompts;
+// These markers identify messages not written by the user: "goal watchdog" belongs to this plugin, and
+// "auto retry" comes from another plugin that also injects prompts;
 // neither should count as a human speaking or as a child report.
 const OWN_NUDGE_MARKERS = ["goal watchdog", "auto retry"]
 
@@ -635,7 +635,7 @@ function newestMessageTime(msgs: unknown): number {
 
 // Timestamp of the newest assistant message that carries real content: text,
 // reasoning or a tool part. Empty or failed assistant messages do not count,
-// so a model that keeps failing without producing anything cannot reset my
+// so a model that keeps failing without producing anything cannot reset the
 // silence counter.
 function newestAgentActivityTime(msgs: unknown): number {
   const arr = toArray(msgs)
@@ -665,15 +665,15 @@ function isOwnNudge(text: string): boolean {
   return OWN_NUDGE_MARKERS.some((m) => t.includes(m))
 }
 
-// My own nudge prompts must never count as activity or as child completion
-// reports; the "GOAL watchdog" prefix is the only marker I need.
+// Nudge prompts written by this plugin must never count as activity or as child completion
+// reports; the "GOAL watchdog" prefix is the only marker needed.
 function isWatchdogOwnMessage(s: string): boolean {
   return s.includes("GOAL watchdog")
 }
-// I only accept semantic completion signals: tool parts carry status
+// Only semantic completion signals count: tool parts carry status
 // "completed"/"error", subagent reports carry state "completed"/"error"/
-// "cancelled". I stopped matching a bare `"completed"` string because it also
-// hit `time.completed` keys of ordinary messages and gave me 63 false "child
+// "cancelled". A bare `"completed"` string is rejected because it also
+// hits `time.completed` keys of ordinary messages and gave 63 false "child
 // finished" hits in five days.
 function hasCompletionSignal(s: string): boolean {
   return /"(?:status|state)"\s*:\s*"(?:completed|error|cancelled)"/i.test(s)
@@ -685,7 +685,7 @@ function parentAwaitingReply(parentMsgs: unknown, childIDs: string[]): boolean {
     const s = toJsonCached(m)
     if (!s) return
     if (isWatchdogOwnMessage(s)) return
-    // Prose may say "subagent", so I only count structured fields as child
+    // Prose may say "subagent", so only structured fields count as child
     // mentions. JSON escaping makes `"name":"subagent"` / `"source":"subagent"`
     // impossible to fake from inside message text.
     const mentionsChild =
@@ -747,7 +747,7 @@ export default Plugin.define({
     let approvalReady = false
     if (requireApproval) {
       try {
-        // The base policy is allow, so escalate my own action to ask here. The
+        // The base policy is allow, so the plugin escalates its own action to ask here. The
         // hook runs after the rules resolve and before the prompt is published.
         approvalHook = await cx.permission.hook("evaluate", (event) => {
           if (event.action !== APPROVAL_ACTION) return
@@ -765,11 +765,11 @@ export default Plugin.define({
     }
     debugLogLine(`[INIT] goal-for-opencode v${VERSION} loaded. scan=60s cooldown=${formatEvery(DEFAULT_EVERY_MS)} default, per-session override 1m..24h or off`)
 
-    // I declare these before registering any hook: my callbacks must never run
+    // Declare these before registering any hook: the callbacks must never run
     // inside their temporal dead zone.
     const STALL_MS = 30 * 60 * 1000
     // A tool part or shell job still reporting "running" is live evidence to
-    // me. I cap it generously so a part wedged at "running" forever can age
+    // the plugin. The cap is generous so a part wedged at "running" forever can age
     // out, while long builds and polling wait loops stay covered.
     const RUNNING_PART_MAX_MS = 6 * 3600 * 1000
     const DIGEST_GRACE_MS = 5 * 60 * 1000
@@ -778,7 +778,7 @@ export default Plugin.define({
     const lastTurnEnd = new Map<string, number>()
     const skipLogAt = new Map<string, number>()
 
-    // I drop an in-memory call counter after the same stale horizon I use for
+    // The plugin drops an in-memory call counter after the same stale horizon used for
     // the disk markers, so a call whose after hook never fired cannot silence
     // this instance forever.
     function liveInFlight(sid: string): number {
@@ -793,7 +793,7 @@ export default Plugin.define({
       return n
     }
 
-    // Repeated SKIP lines from every instance drowned my log, so I keep at
+    // Repeated SKIP lines from every instance drowned the log, so the plugin keeps at
     // most one per session and kind every 5 minutes.
     function logSkipThrottled(sid: string, kind: string, msg: string): void {
       const key = `${sid}|${kind}`
@@ -807,7 +807,7 @@ export default Plugin.define({
       await ctx.tool.transform(async (editor) => {
         editor.add({
           name: "goal",
-          description: "GOAL tracker for long tasks. Only create a GOAL when the whole task is expected to take over 1 hour, or when the user explicitly asks for a GOAL. Never create a GOAL for a short task (under 1 hour), even if it has several steps. The main agent sets its own GOALs and closes them itself; I never close a GOAL. Actions: create opens a GOAL with target and an optional plan; list shows open GOALs; done closes a GOAL with a stop reason (done, need_human_decision, need_human_action, blocked with evidence); set_children replaces pendingChildIDs after dispatching or reaping subagents; set_nudge changes how often I may nudge this session. On create, also write a short PLAN summary (a todo list of the concrete steps) into the plan field. Creating a GOAL may require the user's approval in the client; if the user rejects it, do not retry that GOAL and prefer continuing the work without one. Closing a GOAL never requires approval. While any GOAL is open the session is not finished: never go idle with nothing pending. When the task is expected to idle for a long time (a multi-hour transfer, build or polling wait), pass nudgeEvery such as 2h so the reminder slows down while the GOAL stays open and tracked; closing the GOAL to stop the reminders loses the tracking. If any of the four stop conditions holds (done, need_human_decision, need_human_action, blocked), you must close the GOAL yourself with action done and the matching doneReason before ending the turn. I only prompt; I never close anything.",
+          description: "GOAL tracker for long tasks. Only create a GOAL when the whole task is expected to take over 1 hour, or when the user explicitly asks for a GOAL. Never create a GOAL for a short task (under 1 hour), even if it has several steps. The main agent sets its own GOALs and closes them itself; the tool never closes a GOAL. Actions: create opens a GOAL with target and an optional plan; list shows open GOALs; done closes a GOAL with a stop reason (done, need_human_decision, need_human_action, blocked with evidence); set_children replaces pendingChildIDs after dispatching or reaping subagents; set_nudge changes how often the tool may nudge this session. On create, also write a short PLAN summary (a todo list of the concrete steps) into the plan field. Creating a GOAL may require the user's approval in the client; if the user rejects it, do not retry that GOAL and prefer continuing the work without one. Closing a GOAL never requires approval. While any GOAL is open the session is not finished: never go idle with nothing pending. When the task is expected to idle for a long time (a multi-hour transfer, build or polling wait), pass nudgeEvery such as 2h so the reminder slows down while the GOAL stays open and tracked; closing the GOAL to stop the reminders loses the tracking. If any of the four stop conditions holds (done, need_human_decision, need_human_action, blocked), you must close the GOAL yourself with action done and the matching doneReason before ending the turn. The tool only sends prompts and never closes a GOAL.",
           input: GOAL_TOOL_INPUT,
           execute: async (input, context) => {
             const args = (input ?? {}) as Record<string, unknown>
@@ -823,7 +823,7 @@ export default Plugin.define({
               if (!target) throw new Error("create requires target")
               const doneCriteria = typeof args["doneCriteria"] === "string" ? (args["doneCriteria"] as string) : ""
               const plan = typeof args["plan"] === "string" ? (args["plan"] as string).trim() : ""
-              // The user approves a new GOAL in the client before I persist it.
+              // The user approves a new GOAL in the client before the plugin persists it.
               // Closing a GOAL never passes through here, so `done` stays free.
               if (requireApproval && !approvalReady) {
                 throw new Error("GOAL approval is enabled but the permission hook is unavailable in this build; refusing to open a GOAL")
@@ -849,7 +849,7 @@ export default Plugin.define({
                 const outcome = await Promise.race([approval.then(() => "approved" as const), timeout])
                 timedOut = outcome === "timeout"
               } catch (e) {
-                // A user's rejection is a decision, not a failure: I return a
+                // A user's rejection is a decision, not a failure: the tool returns a
                 // normal cancelled result and leave the session free to stop
                 // instead of surfacing a red tool error. Configured deny rules
                 // and real failures still propagate as errors.
@@ -863,7 +863,7 @@ export default Plugin.define({
                 if (timeoutTimer) clearTimeout(timeoutTimer)
               }
               if (timedOut) {
-                // I reject the still-pending request so the dialog closes with
+                // The plugin rejects the still-pending request so the dialog closes with
                 // the tool call instead of waiting for a user who moved on.
                 await cancelPendingApproval(cx.permission, sessionID)
                 debugLogLine(`[APPROVAL-TIMEOUT] ${sessionID} waited=${formatEvery(approvalTimeoutMs)}`)
@@ -952,8 +952,8 @@ export default Plugin.define({
             inFlightAt.set(sid, Date.now())
             const ev = event as Record<string, unknown>
             const cid = typeof ev["id"] === "string" && ev["id"] ? (ev["id"] as string) : ""
-            // Without a call id my marker could never be removed by a matching
-            // after hook, so I skip it and let the running-tool check cover it.
+            // Without a call id the marker could never be removed by a matching
+            // after hook, so the plugin skips it and lets the running-tool check cover it.
             if (cid) {
               try { writeFileSync(busyKey(sid, cid), String(Date.now()), "utf-8") } catch {}
             }
@@ -974,7 +974,7 @@ export default Plugin.define({
             } else {
               clearBusy(sid)
             }
-            // I self-heal after this call's own marker is gone: a leaked
+            // The plugin self-heals after this call's own marker is gone: a leaked
             // counter from an interrupted call must not outlive its markers.
             if (!hasLiveBusy(sid)) {
               inFlight.delete(sid)
@@ -991,7 +991,7 @@ export default Plugin.define({
 function hookSessionID(ev: unknown): string | null {
   const o = ev as Record<string, unknown> | null
   if (!o || typeof o !== "object") return null
-  // I never fall back to `id`: on tool events that is the call id. My
+  // Never fall back to `id`: on tool events that is the call id. The
   // whitelist also keeps junk out of turnend file names.
   const v = o["sessionID"] ?? o["sessionId"]
   return isSessionID(v) ? v : null
@@ -1005,7 +1005,7 @@ interface Liveness {
 function childFinishedInParent(parentMsgs: unknown, childID: string): boolean {
   for (const m of toArray(parentMsgs)) {
     if (msgRole(m) === "assistant") {
-      // I only look at structured tool parts here: an unrelated completed tool
+      // Only structured tool parts count here: an unrelated completed tool
       // in the same message, or model prose quoting tool JSON, must not fake a
       // report.
       for (const p of msgParts(m)) {
@@ -1031,7 +1031,7 @@ function childFinishedInParent(parentMsgs: unknown, childID: string): boolean {
 
 // Reads the session transcript and answers active, idle or gone. A failed read
 // means gone. This is the expensive call of a scan: it pulls the full history,
-// so I only reach it after the cheap checks.
+// so the watchdog only reaches it after the cheap checks.
 async function checkLiveness(sessionID: string): Promise<Liveness> {
   let msgs: unknown
   try {
@@ -1048,14 +1048,14 @@ async function checkLiveness(sessionID: string): Promise<Liveness> {
   if (turnEndFresh(sessionID)) return { state: "active", newest: Date.now() }
   const newest = newestMessageTime(msgs)
   // A part or shell job still reporting "running" keeps the session active
-  // for me. The cap is deliberate: a part wedged at "running" forever must not
+  // for the watchdog. The cap is deliberate: a part wedged at "running" forever must not
   // lock the session, but multi-hour builds and polling waits stay covered.
   if (newest > 0 && Date.now() - newest < RUNNING_PART_MAX_MS && (hasRunningTool(msgs, RECENT_WINDOW) || liveBackgroundShells(msgs, RUNNING_PART_MAX_MS).length > 0)) return { state: "active", newest }
   if (newest > 0 && Date.now() - newest < ACTIVE_WINDOW_MS) return { state: "active", newest }
-  // A user message only means "the human's turn" to me while it is the newest
+  // A user message only means "the human's turn" while it is the newest
   // message and only for a bounded window. An answered task message several
-  // messages back must not keep the session active forever: my old last-5
-  // window did exactly that and locked me out of the stalls I exist to catch.
+  // messages back must not keep the session active forever: the old last-5
+  // window did exactly that and locked the watchdog out of the stalls it exists to catch.
   const last = arr[arr.length - 1]
   if (msgRole(last) === "user" && newest > 0 && Date.now() - newest < STALL_MS) {
     const t = lastUserText(msgs).slice(0, 60)
@@ -1065,14 +1065,14 @@ async function checkLiveness(sessionID: string): Promise<Liveness> {
 }
 
     // One scan pass: take the lock, honor the global scan gap, sweep stale
-    // state, check every GOAL file, and send at most one nudge per session. I
-    // return void and log my own errors instead of throwing.
+    // state, check every GOAL file, and send at most one nudge per session. The scan
+    // returns void and logs its own errors instead of throwing.
     async function scanOnce(reason: string): Promise<void> {
       const lockToken = acquireScanLock()
       if (!lockToken) return
       try {
-      // I allow one scan per MIN_SCAN_GAP across all instances. The host loads
-      // me several times per process; without this, 4-8 timers would multiply
+      // Allow one scan per MIN_SCAN_GAP across all instances. The host loads
+      // the plugin several times per process; without this, 4-8 timers would multiply
       // scans, log lines and context() reads.
       try {
         const stamp = Number(readFileSync(scanStampPath(), "utf-8").trim())
@@ -1097,7 +1097,7 @@ async function checkLiveness(sessionID: string): Promise<Liveness> {
           } catch {}
         }
       } catch {}
-      // I sweep markers globally: orphans whose session has no goal file never
+      // The scan sweeps markers globally: orphans whose session has no goal file never
       // pass through the per-session checks and would linger forever.
       try {
         const now = Date.now()
@@ -1108,8 +1108,8 @@ async function checkLiveness(sessionID: string): Promise<Liveness> {
           } catch {}
         }
       } catch {}
-      // I also remove lock directories left behind by an interrupted takeover
-      // of mine.
+      // The scan also removes lock directories left behind by an interrupted takeover
+      // of the plugin.
       try {
         const now = Date.now()
         for (const n of readdirSync(configDir())) {
@@ -1120,7 +1120,7 @@ async function checkLiveness(sessionID: string): Promise<Liveness> {
           } catch {}
         }
       } catch {}
-      // I remove temp files left behind by an interrupted atomic write of mine.
+      // The scan removes temp files left behind by an interrupted atomic write.
       try {
         const now = Date.now()
         for (const n of readdirSync(sessionsDir())) {
@@ -1139,12 +1139,12 @@ async function checkLiveness(sessionID: string): Promise<Liveness> {
           if (!sid) continue
           const open = openGoals(gf)
           if (open.length === 0) {
-            // I capture mtime before the cleanup write below so a pending
-            // prune is not postponed by my digest cleanup.
+            // Capture mtime before the cleanup write below so a pending
+            // prune is not postponed by the digest cleanup.
             let preMtime = 0
             try { preMtime = statSync(path).mtimeMs } catch {}
             // A leftover digest marker would skip the grace window of the
-            // session's next GOAL, so I clear it while the file is quiet.
+            // session's next GOAL, so the scan clears it while the file is quiet.
             if (gf.digestSince) mergeWriteScanState(path, { digestSince: null })
             // The throttle belongs to the open-GOAL period. Clearing it here
             // keeps a later GOAL in the same session from inheriting an off
@@ -1161,7 +1161,7 @@ async function checkLiveness(sessionID: string): Promise<Liveness> {
             continue
           }
           const lastNudge = typeof gf.lastNudgeAt === "number" ? gf.lastNudgeAt : 0
-          // A null cooldown means off. I stay out of that session, but the file
+          // A null cooldown means off. The scan stays out of that session, but the file
           // maintenance above still runs, so `list` and the reset on the last
           // closed GOAL keep working.
           const cooldown = resolveCooldownMs(gf.nudgeEveryMs)
@@ -1169,7 +1169,7 @@ async function checkLiveness(sessionID: string): Promise<Liveness> {
           const waited = Date.now() - lastNudge
           if (waited < cooldown) {
             // Only a custom interval earns a log line; the ten-minute default
-            // stayed silent before and I keep it that way.
+            // stayed silent before and the plugin keeps it that way.
             if (typeof gf.nudgeEveryMs === "number" && gf.nudgeEveryMs > 0) {
               const waitMin = Math.max(1, Math.ceil((cooldown - waited) / 60000))
               logSkipThrottled(sid, "interval", `[SKIP-INTERVAL] ${sid} next=+${waitMin}m`)
@@ -1189,7 +1189,7 @@ async function checkLiveness(sessionID: string): Promise<Liveness> {
           } catch {}
           const children = Array.isArray(gf.pendingChildIDs) ? gf.pendingChildIDs.filter((c) => isSessionID(c)) : []
           // Digest grace is about children only: with none registered a report
-          // cannot exist, so I skip the awaiting-reply check.
+          // cannot exist, so the watchdog skips the awaiting-reply check.
           if (children.length > 0 && parentAwaitingReply(parentMsgs, children)) {
             const since = typeof gf.digestSince === "number" ? gf.digestSince : 0
             if (!since) {
@@ -1221,7 +1221,7 @@ async function checkLiveness(sessionID: string): Promise<Liveness> {
             logSkipThrottled(sid, "outstanding", `[SKIP-OUTSTANDING] ${sid} outstanding=${outstanding}`)
             continue
           }
-          // I stop after three nudges in a row that produce no agent activity
+          // The plugin stops after three nudges in a row that produce no agent activity
           // at all: no reasoning, no tool call, no text. At that point the
           // session is wedged in a way a prompt cannot fix, and repeating the
           // prompt only burns tokens. The count resets as soon as the agent
@@ -1239,15 +1239,15 @@ async function checkLiveness(sessionID: string): Promise<Liveness> {
           }
           const stallNote = stalled.length > 0 ? `\nPossibly stalled children (no signal anywhere for 30+ min): ${stalled.slice(0, 5).join(", ")}.` : ""
           const moreNote = children.length > 20 ? `\nNote: ${children.length - 20} more registered children were not checked in this cycle.` : ""
-          // With a long custom interval the agent may think I died between two
-          // nudges, so I state the cadence when it is not the default.
+          // With a long custom interval the agent may think the watchdog stopped between two
+          // nudges, so the nudge states the cadence when it is not the default.
           const everyNote = typeof gf.nudgeEveryMs === "number" && gf.nudgeEveryMs > 0 ? `\nNudges in this session are throttled to one per ${formatEvery(gf.nudgeEveryMs)}.` : ""
           const lines = open.slice(0, 10).map((g, i) => `${i + 1}. [${g.id ?? "g"}] ${g.target}`).join("\n")
-          const text = `GOAL watchdog: open GOALs detected with no progress in parent or child sessions (${reason}). Main agent, keep going instead of waiting for a human.\nopen GOALs:\n${lines}${stallNote}${moreNote}${everyNote}\nIf any of the four stop conditions holds (done, need_human_decision, need_human_action, blocked), close the corresponding GOAL yourself right now with the goal tool: action done, the matching doneReason, and evidence for blocked. I never close GOALs on my own. Otherwise keep working and update pendingChildIDs with the goal tool.`
+          const text = `GOAL watchdog: open GOALs detected with no progress in parent or child sessions (${reason}). Main agent, keep going instead of waiting for a human.\nopen GOALs:\n${lines}${stallNote}${moreNote}${everyNote}\nIf any of the four stop conditions holds (done, need_human_decision, need_human_action, blocked), close the corresponding GOAL yourself right now with the goal tool: action done, the matching doneReason, and evidence for blocked. The tool never closes GOALs on its own. Otherwise keep working and update pendingChildIDs with the goal tool.`
           try {
             await cx.session.prompt({ sessionID: sid, text })
             debugLogLine(`[NUDGE] ${sid} open=${open.length} reason=${reason}`)
-            // I start the cooldown only when the nudge actually went out.
+            // Start the cooldown only when the nudge actually went out.
             mergeWriteScanState(path, { lastNudgeAt: Date.now(), digestSince: null, nudgeStreak: streak + 1 })
           } catch (e) {
             logSkipThrottled(sid, "nudge-fail", `[NUDGE-FAIL] ${sid} err=${String(e).slice(0, 200)}`)
@@ -1273,16 +1273,16 @@ async function checkLiveness(sessionID: string): Promise<Liveness> {
           try {
             const ev = event as { type?: string }
             const t = typeof ev?.type === "string" ? ev.type : ""
-            // V2 emits no session.idle, so I treat session.step.ended and
+            // V2 emits no session.idle, so the plugin treats session.step.ended and
             // session.execution.succeeded/failed as turn ends. All of them
             // trigger a scan, throttled to one per 15 s against event storms
-            // (I keep "idle" in the pattern in case upstream restores it).
+            // ("idle" stays in the pattern in case upstream restores it).
             const isTurnEnd = /idle|step\.ended|execution\.(succeeded|failed)/i.test(t)
             if (isTurnEnd) {
               try {
                 // V2 keeps the event payload in `data` (properties is V1), and
                 // session events also carry the session id in
-                // durable.aggregateID. My old code read only `properties`,
+                // durable.aggregateID. The old code read only `properties`,
                 // which made this branch dead.
                 const evx = ev as {
                   data?: Record<string, unknown>
