@@ -263,8 +263,11 @@ session.
 
 ## What the agent is told
 
-I put my operating rule into the tool description itself: "While any GOAL
-is open the session is not finished: never go idle with nothing pending."
+I put my operating rule into the tool description itself: only create a GOAL
+when the whole task is expected to take over 1 hour, or when the user
+explicitly asks for a GOAL; never for a short task (under 1 hour). It also
+says: "While any GOAL is open the session is not finished: never go idle
+with nothing pending."
 The same description tells the model that it must close the GOAL itself
 before ending a turn, that creating a GOAL may need the user's approval,
 and that a rejection must not be retried automatically. That text is visible
