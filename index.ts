@@ -26,7 +26,7 @@ import { join } from "node:path"
 // Free-form fields (target, doneCriteria, plan, evidence) accept any language;
 // The plugin keeps the tool definition itself English-only.
 
-const VERSION = "1.4.1"
+const VERSION = "1.4.2"
 const LOG = "goal-for-opencode-debug.log"
 const SESSIONS_DIRNAME = "goal-for-opencode-sessions"
 const SCAN_INTERVAL_MS = 60000
@@ -222,6 +222,191 @@ function turnEndFresh(sid: string): boolean {
 }
 
 const BUSY_STALE_MS = 30 * 60 * 1000
+const RETRY_GRACE_MS = 2 * 60 * 1000
+const RETRY_MAX_HOLD_MS = 30 * 60 * 1000
+const BUSY_STATUS_MAX_MS = 15 * 60 * 1000
+const QUOTA_FAIL_GRACE_MS = 2 * 60 * 1000
+
+export interface SessionRuntimeState {
+  kind: "retry" | "busy"
+  until: number
+  updatedAt: number
+  attempt?: number
+  source?: string
+}
+
+export type RuntimeEventAction =
+  | { sessionID: string; action: "set"; state: SessionRuntimeState }
+  | { sessionID: string; action: "clear" }
+
+function runtimeStateFile(sid: string, dir: string = stateDir()): string {
+  return join(dir, `${sid}.runtime.json`)
+}
+
+// Normalizes retry timing across epoch ms (session.status.next), epoch seconds,
+// and relative delays (session.retry hook decision.delay), adding a short grace
+// buffer so a scan firing right at the retry boundary does not race the next call.
+export function computeRetryUntil(
+  opts: { next?: unknown; delayMs?: unknown },
+  now: number = Date.now(),
+): number {
+  let target = now
+  if (typeof opts.next === "number" && Number.isFinite(opts.next) && opts.next > 0) {
+    if (opts.next > 1e12) {
+      target = Math.max(target, opts.next)
+    } else if (opts.next > 1e9) {
+      target = Math.max(target, opts.next * 1000)
+    } else {
+      target = Math.max(target, now + opts.next)
+    }
+  }
+  if (typeof opts.delayMs === "number" && Number.isFinite(opts.delayMs) && opts.delayMs > 0) {
+    target = Math.max(target, now + opts.delayMs)
+  }
+  return Math.min(target + RETRY_GRACE_MS, now + RETRY_MAX_HOLD_MS)
+}
+
+export function isRetryableFailureError(error: unknown): boolean {
+  if (typeof error === "string") {
+    return /usage[_ ]?limit|quota|rate[-_ ]?limit|overloaded|429|retry/i.test(error)
+  }
+  if (!error || typeof error !== "object") return false
+  const e = error as Record<string, unknown>
+  const type = typeof e["type"] === "string" ? (e["type"] as string) : ""
+  const message = typeof e["message"] === "string" ? (e["message"] as string) : ""
+  const status = typeof e["status"] === "number" ? (e["status"] as number) : undefined
+  return (
+    type === "provider.rate-limit" ||
+    status === 429 ||
+    /usage[_ ]?limit|quota|rate[-_ ]?limit|overloaded|retry/i.test(`${type} ${message}`)
+  )
+}
+
+// Translates OpenCode session lifecycle/status events into disk-backed runtime
+// markers so scans across multiple plugin instances never nudge a session that
+// is actively busy or retrying a failed model request.
+export function extractRuntimeEvent(event: unknown, now: number = Date.now()): RuntimeEventAction | null {
+  const ev = event as {
+    type?: unknown
+    data?: Record<string, unknown>
+    properties?: Record<string, unknown>
+    durable?: { aggregateID?: unknown }
+  } | null
+  if (!ev || typeof ev !== "object" || typeof ev.type !== "string") return null
+  const props = (ev.data ?? ev.properties ?? {}) as Record<string, unknown>
+  const rawSid = props["sessionID"] ?? props["sessionId"] ?? ev.durable?.aggregateID
+  if (!isSessionID(rawSid)) return null
+  const sessionID = rawSid
+
+  if (ev.type === "session.status") {
+    const st = props["status"] as Record<string, unknown> | null
+    if (!st || typeof st !== "object" || typeof st["type"] !== "string") return null
+    if (st["type"] === "retry") {
+      const attempt = typeof st["attempt"] === "number" && Number.isFinite(st["attempt"]) ? st["attempt"] : undefined
+      return {
+        sessionID,
+        action: "set",
+        state: {
+          kind: "retry",
+          until: computeRetryUntil({ next: st["next"] }, now),
+          updatedAt: now,
+          attempt,
+          source: "session.status",
+        },
+      }
+    }
+    if (st["type"] === "busy") {
+      return {
+        sessionID,
+        action: "set",
+        state: {
+          kind: "busy",
+          until: now + BUSY_STATUS_MAX_MS,
+          updatedAt: now,
+          source: "session.status",
+        },
+      }
+    }
+    if (st["type"] === "idle") {
+      return { sessionID, action: "clear" }
+    }
+    return null
+  }
+
+  if (
+    ev.type === "session.idle" ||
+    ev.type === "session.execution.succeeded" ||
+    ev.type === "session.execution.interrupted"
+  ) {
+    return { sessionID, action: "clear" }
+  }
+
+  if (ev.type === "session.execution.failed") {
+    if (isRetryableFailureError(props["error"])) {
+      return {
+        sessionID,
+        action: "set",
+        state: {
+          kind: "retry",
+          until: now + QUOTA_FAIL_GRACE_MS,
+          updatedAt: now,
+          source: "execution.failed",
+        },
+      }
+    }
+    return { sessionID, action: "clear" }
+  }
+
+  return null
+}
+
+export function writeRuntimeState(sid: string, state: SessionRuntimeState, dir: string = stateDir()): void {
+  if (!isSessionID(sid)) return
+  try {
+    mkdirSync(dir, { recursive: true })
+    writeFileAtomic(runtimeStateFile(sid, dir), JSON.stringify(state))
+  } catch {}
+}
+
+export function clearRuntimeState(sid: string, dir: string = stateDir()): void {
+  if (!isSessionID(sid)) return
+  try { unlinkSync(runtimeStateFile(sid, dir)) } catch {}
+}
+
+export function readActiveRuntimeState(
+  sid: string,
+  dir: string = stateDir(),
+  now: number = Date.now(),
+): SessionRuntimeState | null {
+  if (!isSessionID(sid)) return null
+  const p = runtimeStateFile(sid, dir)
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(readFileSync(p, "utf-8"))
+  } catch {
+    return null
+  }
+  if (!parsed || typeof parsed !== "object") return null
+  const o = parsed as Record<string, unknown>
+  const kind = o["kind"]
+  const until = o["until"]
+  const updatedAt = o["updatedAt"]
+  if ((kind !== "retry" && kind !== "busy") || typeof until !== "number" || !Number.isFinite(until)) {
+    try { unlinkSync(p) } catch {}
+    return null
+  }
+  if (now >= until) {
+    try { unlinkSync(p) } catch {}
+    return null
+  }
+  return {
+    kind,
+    until,
+    updatedAt: typeof updatedAt === "number" && Number.isFinite(updatedAt) ? updatedAt : 0,
+    attempt: typeof o["attempt"] === "number" && Number.isFinite(o["attempt"]) ? o["attempt"] : undefined,
+    source: typeof o["source"] === "string" ? o["source"] : undefined,
+  }
+}
 
 function busyKey(sid: string, callID: string): string {
   const safe = `${sid}-${callID}`.replace(/[^A-Za-z0-9_-]/g, "_")
@@ -763,6 +948,39 @@ export default Plugin.define({
     } else {
       debugLogLine("[INIT] GOAL approval disabled by options")
     }
+    // Passive observer on session.retry: never mutates event.decision (other plugins
+    // such as quota-retry may run later in the chain and turn retry:false into true).
+    let retryHook: { dispose(): Promise<void> } | undefined
+    try {
+      retryHook = await ctx.session.hook("retry", (event) => {
+        try {
+          const sid = isSessionID(event.sessionID) ? event.sessionID : null
+          if (!sid) return
+          const now = Date.now()
+          const decision = event.decision
+          if (decision && decision.retry === true) {
+            writeRuntimeState(sid, {
+              kind: "retry",
+              until: computeRetryUntil({ delayMs: decision.delay }, now),
+              updatedAt: now,
+              attempt: typeof event.attempt === "number" ? event.attempt : undefined,
+              source: "session.retry",
+            })
+          } else if (isRetryableFailureError(event.error)) {
+            writeRuntimeState(sid, {
+              kind: "retry",
+              until: now + QUOTA_FAIL_GRACE_MS,
+              updatedAt: now,
+              attempt: typeof event.attempt === "number" ? event.attempt : undefined,
+              source: "session.retry:quota",
+            })
+          }
+        } catch {}
+      })
+      debugLogLine("[INIT] session retry hook armed")
+    } catch (e) {
+      debugLogLine(`[INIT-FAIL] session retry hook failed: ${String(e).slice(0, 200)}`)
+    }
     debugLogLine(`[INIT] goal-for-opencode v${VERSION} loaded. scan=60s cooldown=${formatEvery(DEFAULT_EVERY_MS)} default, per-session override 1m..24h or off`)
 
     // Declare these before registering any hook: the callbacks must never run
@@ -1043,6 +1261,7 @@ async function checkLiveness(sessionID: string): Promise<Liveness> {
   if (arr.length === 0) return { state: "idle", newest: 0 }
   if (liveInFlight(sessionID) > 0) return { state: "active", newest: Date.now() }
   if (hasLiveBusy(sessionID)) return { state: "active", newest: Date.now() }
+  if (readActiveRuntimeState(sessionID)) return { state: "active", newest: Date.now() }
   const turnEnd = lastTurnEnd.get(sessionID) ?? 0
   if (turnEnd > 0 && Date.now() - turnEnd < ACTIVE_WINDOW_MS) return { state: "active", newest: turnEnd }
   if (turnEndFresh(sessionID)) return { state: "active", newest: Date.now() }
@@ -1090,11 +1309,28 @@ async function checkLiveness(sessionID: string): Promise<Liveness> {
       try {
         const now = Date.now()
         for (const n of readdirSync(stateDir())) {
-          if (!n.endsWith(".turnend")) continue
-          try {
-            const p = join(stateDir(), n)
-            if (now - statSync(p).mtimeMs > PRUNE_AFTER_MS) unlinkSync(p)
-          } catch {}
+          if (n.endsWith(".turnend")) {
+            try {
+              const p = join(stateDir(), n)
+              if (now - statSync(p).mtimeMs > PRUNE_AFTER_MS) unlinkSync(p)
+            } catch {}
+          } else if (n.endsWith(".runtime.json")) {
+            const sid = n.slice(0, -".runtime.json".length)
+            if (isSessionID(sid)) {
+              // Side effect removes expired runtime markers.
+              readActiveRuntimeState(sid, stateDir(), now)
+            } else {
+              try {
+                const p = join(stateDir(), n)
+                if (now - statSync(p).mtimeMs > PRUNE_AFTER_MS) unlinkSync(p)
+              } catch {}
+            }
+          } else if (n.includes(".tmp-")) {
+            try {
+              const p = join(stateDir(), n)
+              if (now - statSync(p).mtimeMs > 3600 * 1000) unlinkSync(p)
+            } catch {}
+          }
         }
       } catch {}
       // The scan sweeps markers globally: orphans whose session has no goal file never
@@ -1155,6 +1391,7 @@ async function checkLiveness(sessionID: string): Promise<Liveness> {
                 unlinkSync(path)
                 try { unlinkSync(turnFile(sid)) } catch {}
                 clearBusy(sid)
+                clearRuntimeState(sid)
                 debugLogLine(`[PRUNE] ${sid} all done, file removed`)
               }
             } catch {}
@@ -1178,6 +1415,15 @@ async function checkLiveness(sessionID: string): Promise<Liveness> {
           }
           if (liveInFlight(sid) > 0 || hasLiveBusy(sid)) {
             logSkipThrottled(sid, "busy", `[SKIP-BUSY] ${sid} tool running`)
+            continue
+          }
+          const runtime = readActiveRuntimeState(sid)
+          if (runtime) {
+            const tag = runtime.kind === "retry" ? "SKIP-RETRY" : "SKIP-BUSY"
+            const detail = runtime.kind === "retry"
+              ? `retrying${typeof runtime.attempt === "number" ? ` attempt=${runtime.attempt}` : ""} (${runtime.source ?? "runtime"})`
+              : `session busy (${runtime.source ?? "runtime"})`
+            logSkipThrottled(sid, runtime.kind, `[${tag}] ${sid} ${detail}`)
             continue
           }
           const parent = await checkLiveness(sid)
@@ -1208,7 +1454,7 @@ async function checkLiveness(sessionID: string): Promise<Liveness> {
           let outstanding = 0
           let stalled: string[] = []
           for (const cid of children.slice(0, 20)) {
-            if (liveInFlight(cid) > 0 || hasLiveBusy(cid)) { childActive = true; break }
+            if (liveInFlight(cid) > 0 || hasLiveBusy(cid) || readActiveRuntimeState(cid)) { childActive = true; break }
             const child = await checkLiveness(cid)
             if (child.state === "active") { childActive = true; break }
             if (childFinishedInParent(parentMsgs, cid)) continue
@@ -1271,6 +1517,11 @@ async function checkLiveness(sessionID: string): Promise<Liveness> {
       try {
         for await (const event of ctx.event.subscribe({ signal: controller.signal })) {
           try {
+            const rt = extractRuntimeEvent(event)
+            if (rt) {
+              if (rt.action === "set") writeRuntimeState(rt.sessionID, rt.state)
+              else clearRuntimeState(rt.sessionID)
+            }
             const ev = event as { type?: string }
             const t = typeof ev?.type === "string" ? ev.type : ""
             // V2 emits no session.idle, so the plugin treats session.step.ended and
@@ -1312,6 +1563,7 @@ async function checkLiveness(sessionID: string): Promise<Liveness> {
       controller.abort()
       clearInterval(timer)
       void approvalHook?.dispose().catch(() => {})
+      void retryHook?.dispose().catch(() => {})
     }
   },
 })

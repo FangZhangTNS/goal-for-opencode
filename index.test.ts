@@ -9,7 +9,20 @@ mock.module("@opencode/plugin", () => ({
   },
 }))
 
-const { debugLogLine, goalApprovalMessage, goalDeclinedMessage, goalTimeoutMessage, isSessionID, saveGoalFile } = await import("./index")
+const {
+  clearRuntimeState,
+  computeRetryUntil,
+  debugLogLine,
+  extractRuntimeEvent,
+  goalApprovalMessage,
+  goalDeclinedMessage,
+  goalTimeoutMessage,
+  isRetryableFailureError,
+  isSessionID,
+  readActiveRuntimeState,
+  saveGoalFile,
+  writeRuntimeState,
+} = await import("./index")
 
 describe("goal-for-opencode stability patches", () => {
   test("isSessionID accepts hyphens and underscores and rejects invalid IDs", () => {
@@ -100,6 +113,125 @@ describe("goal-for-opencode stability patches", () => {
       expect(existsSync(`${logPath}.1`)).toBe(true)
       expect(readFileSync(`${logPath}.1`, "utf-8")).toBe("x".repeat(200))
       expect(readFileSync(logPath, "utf-8")).toContain("after rotation")
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test("computeRetryUntil handles epoch ms, epoch seconds, relative delay and caps max hold", () => {
+    const now = 1_750_000_000_000
+    expect(computeRetryUntil({ next: now + 34_000 }, now)).toBe(now + 34_000 + 120_000)
+    expect(computeRetryUntil({ next: Math.floor(now / 1000) + 60 }, now)).toBe(Math.floor(now / 1000) * 1000 + 60_000 + 120_000)
+    expect(computeRetryUntil({ delayMs: 60_000 }, now)).toBe(now + 60_000 + 120_000)
+    expect(computeRetryUntil({}, now)).toBe(now + 120_000)
+    // Caps absurdly far retry timestamps at 30 minutes
+    expect(computeRetryUntil({ next: now + 5 * 3600_000 }, now)).toBe(now + 30 * 60_000)
+  })
+
+  test("extractRuntimeEvent tracks retry/busy/idle and quota failure grace", () => {
+    const now = 1_750_000_000_000
+    const retryEv = extractRuntimeEvent(
+      {
+        type: "session.status",
+        data: {
+          sessionID: "ses_abc123",
+          status: { type: "retry", attempt: 11, message: "quota exhausted", next: now + 34_000 },
+        },
+      },
+      now,
+    )
+    expect(retryEv).toEqual({
+      sessionID: "ses_abc123",
+      action: "set",
+      state: {
+        kind: "retry",
+        until: now + 34_000 + 120_000,
+        updatedAt: now,
+        attempt: 11,
+        source: "session.status",
+      },
+    })
+
+    const busyEv = extractRuntimeEvent(
+      {
+        type: "session.status",
+        data: { sessionID: "ses_abc123", status: { type: "busy" } },
+      },
+      now,
+    )
+    expect(busyEv?.action).toBe("set")
+    if (busyEv?.action === "set") {
+      expect(busyEv.state.kind).toBe("busy")
+      expect(busyEv.state.until).toBe(now + 15 * 60_000)
+    }
+
+    expect(
+      extractRuntimeEvent({
+        type: "session.status",
+        data: { sessionID: "ses_abc123", status: { type: "idle" } },
+      }),
+    ).toEqual({ sessionID: "ses_abc123", action: "clear" })
+
+    expect(
+      extractRuntimeEvent({
+        type: "session.execution.succeeded",
+        durable: { aggregateID: "ses_abc123" },
+      }),
+    ).toEqual({ sessionID: "ses_abc123", action: "clear" })
+
+    const quotaFail = extractRuntimeEvent(
+      {
+        type: "session.execution.failed",
+        data: {
+          sessionID: "ses_abc123",
+          error: { type: "provider.rate-limit", message: "All compatible accounts have exhausted their usage quota" },
+        },
+      },
+      now,
+    )
+    expect(quotaFail?.action).toBe("set")
+    if (quotaFail?.action === "set") {
+      expect(quotaFail.state.kind).toBe("retry")
+      expect(quotaFail.state.until).toBe(now + 120_000)
+    }
+
+    const hardFail = extractRuntimeEvent(
+      {
+        type: "session.execution.failed",
+        data: {
+          sessionID: "ses_abc123",
+          error: { type: "invalid_request", message: "bad parameter" },
+        },
+      },
+      now,
+    )
+    expect(hardFail).toEqual({ sessionID: "ses_abc123", action: "clear" })
+
+    expect(extractRuntimeEvent({ type: "session.step.ended", data: { sessionID: "ses_abc123" } })).toBeNull()
+    expect(isRetryableFailureError({ status: 429 })).toBe(true)
+    expect(isRetryableFailureError({ status: 400, message: "bad request" })).toBe(false)
+  })
+
+  test("runtime state persists to disk, expires cleanly and clears on demand", () => {
+    const dir = mkdtempSync(join(tmpdir(), "goal-runtime-test-"))
+    const now = 1_750_000_000_000
+    try {
+      writeRuntimeState(
+        "ses_retry1",
+        { kind: "retry", until: now + 60_000, updatedAt: now, attempt: 11, source: "session.status" },
+        dir,
+      )
+      const active = readActiveRuntimeState("ses_retry1", dir, now + 30_000)
+      expect(active?.kind).toBe("retry")
+      expect(active?.attempt).toBe(11)
+
+      // Expired state returns null and unlinks the file
+      expect(readActiveRuntimeState("ses_retry1", dir, now + 60_000)).toBeNull()
+      expect(existsSync(join(dir, "ses_retry1.runtime.json"))).toBe(false)
+
+      writeRuntimeState("ses_busy1", { kind: "busy", until: now + 60_000, updatedAt: now, source: "session.status" }, dir)
+      clearRuntimeState("ses_busy1", dir)
+      expect(readActiveRuntimeState("ses_busy1", dir, now + 1000)).toBeNull()
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
