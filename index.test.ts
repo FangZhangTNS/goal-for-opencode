@@ -10,13 +10,18 @@ mock.module("@opencode/plugin", () => ({
 }))
 
 const {
+  clearPermanentAllow,
   clearRuntimeState,
   computeRetryUntil,
   debugLogLine,
+  extractGoalApprovalAsked,
+  extractGoalApprovalReply,
   extractRuntimeEvent,
   goalApprovalMessage,
   goalDeclinedMessage,
   goalTimeoutMessage,
+  grantPermanentAllow,
+  hasPermanentAllow,
   isRetryableFailureError,
   isSessionID,
   readActiveRuntimeState,
@@ -102,6 +107,61 @@ describe("goal-for-opencode stability patches", () => {
     expect(timeout).toContain("stop and wait for the user to decide")
     expect(timeout).toContain("whether to start the task and whether a GOAL is needed")
     expect(timeout).not.toMatch(/[\u4e00-\u9fff]/)
+  })
+
+  test("permanent allow marker is per session and can be cleared", () => {
+    const dir = mkdtempSync(join(tmpdir(), "goal-allow-test-"))
+    try {
+      expect(hasPermanentAllow("ses_allow1", dir)).toBe(false)
+      grantPermanentAllow("ses_allow1", dir)
+      expect(hasPermanentAllow("ses_allow1", dir)).toBe(true)
+      expect(hasPermanentAllow("ses_other", dir)).toBe(false)
+      clearPermanentAllow("ses_allow1", dir)
+      expect(hasPermanentAllow("ses_allow1", dir)).toBe(false)
+      grantPermanentAllow("not-a-session", dir)
+      expect(hasPermanentAllow("not-a-session", dir)).toBe(false)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test("permission event extractors only track GOAL approval requests", () => {
+    const asked = {
+      type: "permission.asked",
+      data: {
+        id: "per_1",
+        sessionID: "ses_abc123",
+        action: "goal_create",
+        resources: ["Ship v1.5"],
+        metadata: { source: "goal-for-opencode", target: "Ship v1.5" },
+      },
+    }
+    expect(extractGoalApprovalAsked(asked)).toEqual({ sessionID: "ses_abc123", requestID: "per_1" })
+    expect(extractGoalApprovalAsked({ ...asked, type: "permission.replied" })).toBeNull()
+    expect(
+      extractGoalApprovalAsked({ ...asked, data: { ...asked.data, action: "shell" } }),
+    ).toBeNull()
+    expect(
+      extractGoalApprovalAsked({ ...asked, data: { ...asked.data, metadata: { source: "other" } } }),
+    ).toBeNull()
+    expect(extractGoalApprovalAsked({ type: "permission.asked", properties: asked.data })).toEqual({
+      sessionID: "ses_abc123",
+      requestID: "per_1",
+    })
+
+    const replied = {
+      type: "permission.replied",
+      data: { sessionID: "ses_abc123", requestID: "per_1", reply: "always" },
+    }
+    expect(extractGoalApprovalReply(replied)).toEqual({
+      sessionID: "ses_abc123",
+      requestID: "per_1",
+      reply: "always",
+    })
+    expect(
+      extractGoalApprovalReply({ type: "permission.replied", properties: replied.data }),
+    ).toEqual({ sessionID: "ses_abc123", requestID: "per_1", reply: "always" })
+    expect(extractGoalApprovalReply({ ...replied, type: "permission.asked" })).toBeNull()
   })
 
   test("debugLogLine rotates log file when reaching maxBytes", () => {

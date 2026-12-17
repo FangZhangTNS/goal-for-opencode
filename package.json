@@ -1,0 +1,9 @@
+{
+  "name": "goal-for-opencode",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./index.ts",
+    "./gui-experimental": "./gui-experimental.cjs"
+  }
+}

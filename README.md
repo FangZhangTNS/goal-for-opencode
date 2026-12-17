@@ -1,6 +1,6 @@
 # goal-for-opencode
 
-Version: 1.4.1
+Version: 1.4.3
 Tested with: opencode v2.4.6 (V2 plugin API)
 Repository: https://github.com/FangZhangTNS/goal-for-opencode
 
@@ -63,6 +63,15 @@ block to change the limit:
 { "package": "./plugins/goal-for-opencode", "options": { "approvalTimeout": "15m" } }
 ```
 
+Besides Deny and Allow once, the client permission dialog offers a third
+action, permanent allow for this conversation: it approves the current GOAL and remembers the
+choice for the rest of that session, so later GOAL creations in the same
+session open without another prompt. The choice is scoped to the session and
+survives plugin reloads; other sessions still ask. The GUI half
+(`gui-experimental.cjs`) relabels the host's third permission button; the
+server half records the session-scoped allow marker when the host reports an
+`always` reply.
+
 It accepts the same duration forms as `nudgeEvery`, defaults to 10 minutes,
 and values outside 5m..60m are clamped into that range. When the timeout
 elapses I reject the pending request, return a normal cancelled result, and
@@ -97,13 +106,15 @@ every platform and I never read a custom config path. On Windows that folder
 is `.config\opencode` inside the user profile. If your OpenCode reads a
 different config root, I still write my state under the path above, and the
 log in step 4 is how you see which root I used. I register `goal` through
-`ctx.tool.transform`, so the agent calls it; I did not build a human UI, and
+`ctx.tool.transform`, so the agent calls it; I did not build a standalone
+human UI (the GUI half only relabels one permission button), and
 none of my code is a shell command.
 
 ## Install
 
-1. Create `<config>/plugins/goal-for-opencode/` and copy `index.ts` and
-   `nudge.ts` into it. I load as two TypeScript files and there is no build
+1. Create `<config>/plugins/goal-for-opencode/` and copy `index.ts`,
+   `nudge.ts`, `package.json` and `gui-experimental.cjs` into it. I load as two
+   TypeScript files and one small GUI bundle and there is no build
    step; `nudge.ts` holds the duration parser, which I keep separate so it can
    be tested without a host.
 2. Add this entry to `<config>/opencode.json`. If the key already exists,
@@ -138,6 +149,8 @@ I write these files under `<config>`:
 - `goal-for-opencode-debug.log` - append-only; I do not rotate it.
 - `goal-for-opencode-state/busy/` - one marker per running tool call.
 - `goal-for-opencode-state/<sessionID>.turnend` - last turn-end time.
+- `goal-for-opencode-state/<sessionID>.allow` - present when the user chose
+  permanent allow for that session.
 - `goal-for-opencode-state/.scan.stamp` - last scan time.
 - `goal-for-opencode.scan.lock.d/` - my cross-process scan lock.
 - `goal-for-opencode-sessions/*.tmp-*` - temp files from my atomic writes.
@@ -313,6 +326,11 @@ them with the tool, or edit the session JSON by hand.
 
 ## Changes
 
+- 1.4.3 - added the per-session permanent-allow option after Deny and Allow
+  once in the GOAL approval prompt. The server plugin records the
+  session permission when the host reports an `always` reply and skips later
+  GOAL prompts in that session only; the GUI half lives in
+  `gui-experimental.cjs`.
 - 1.4.1 - rewrote the rejection and timeout copy in English with ranked next
   steps: continue without a GOAL first, change the target or plan second, ask
   the user last; after a timeout, no new GOAL until the user writes.

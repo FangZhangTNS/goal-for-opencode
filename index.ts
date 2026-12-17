@@ -26,7 +26,7 @@ import { join } from "node:path"
 // Free-form fields (target, doneCriteria, plan, evidence) accept any language;
 // The plugin keeps the tool definition itself English-only.
 
-const VERSION = "1.4.2"
+const VERSION = "1.4.3"
 const LOG = "goal-for-opencode-debug.log"
 const SESSIONS_DIRNAME = "goal-for-opencode-sessions"
 const SCAN_INTERVAL_MS = 60000
@@ -371,6 +371,73 @@ export function writeRuntimeState(sid: string, state: SessionRuntimeState, dir: 
 export function clearRuntimeState(sid: string, dir: string = stateDir()): void {
   if (!isSessionID(sid)) return
   try { unlinkSync(runtimeStateFile(sid, dir)) } catch {}
+}
+
+// Choosing permanent allow for this conversation permits every GOAL creation
+// for the rest of that session. The marker lives beside the other per-session runtime files so
+// it outlives the session GOAL file's seven-day cleanup.
+function permanentAllowFile(sid: string, dir: string = stateDir()): string {
+  return join(dir, `${sid}.allow`)
+}
+
+export function grantPermanentAllow(sid: string, dir: string = stateDir()): void {
+  if (!isSessionID(sid)) return
+  try {
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(permanentAllowFile(sid, dir), new Date().toISOString(), "utf-8")
+  } catch {}
+}
+
+export function hasPermanentAllow(sid: string, dir: string = stateDir()): boolean {
+  if (!isSessionID(sid)) return false
+  try {
+    return statSync(permanentAllowFile(sid, dir)).isFile()
+  } catch {
+    return false
+  }
+}
+
+export function clearPermanentAllow(sid: string, dir: string = stateDir()): void {
+  if (!isSessionID(sid)) return
+  try { unlinkSync(permanentAllowFile(sid, dir)) } catch {}
+}
+
+// Permission events carry the request fields flat in V2's `data` and V1's
+// `properties`. Only GOAL approval requests are tracked; every other permission
+// reply is ignored by the plugin.
+export function extractGoalApprovalAsked(event: unknown): { sessionID: string; requestID: string } | null {
+  const ev = event as {
+    type?: unknown
+    data?: Record<string, unknown>
+    properties?: Record<string, unknown>
+  } | null
+  if (!ev || typeof ev !== "object" || ev.type !== "permission.asked") return null
+  const props = { ...(ev.properties ?? {}), ...(ev.data ?? {}) } as Record<string, unknown>
+  const sessionID = props["sessionID"]
+  const requestID = props["id"]
+  const metadata = props["metadata"] as Record<string, unknown> | undefined
+  if (props["action"] !== APPROVAL_ACTION) return null
+  if (metadata?.["source"] !== APPROVAL_MARKER) return null
+  if (!isSessionID(sessionID) || typeof requestID !== "string" || !requestID) return null
+  return { sessionID, requestID }
+}
+
+export function extractGoalApprovalReply(
+  event: unknown,
+): { sessionID: string; requestID: string; reply: string } | null {
+  const ev = event as {
+    type?: unknown
+    data?: Record<string, unknown>
+    properties?: Record<string, unknown>
+  } | null
+  if (!ev || typeof ev !== "object" || ev.type !== "permission.replied") return null
+  const props = { ...(ev.properties ?? {}), ...(ev.data ?? {}) } as Record<string, unknown>
+  const sessionID = props["sessionID"]
+  const requestID = props["requestID"]
+  const reply = props["reply"]
+  if (!isSessionID(sessionID) || typeof requestID !== "string" || !requestID) return null
+  if (typeof reply !== "string" || !reply) return null
+  return { sessionID, requestID, reply }
 }
 
 export function readActiveRuntimeState(
@@ -930,6 +997,8 @@ export default Plugin.define({
     const approvalTimeoutMs = resolveApprovalTimeoutMs(options["approvalTimeout"])
     let approvalHook: { dispose(): Promise<void> } | undefined
     let approvalReady = false
+    const pendingGoalApprovals = new Map<string, string>()
+    const awaitingGoalApproval = new Set<string>()
     if (requireApproval) {
       try {
         // The base policy is allow, so the plugin escalates its own action to ask here. The
@@ -937,6 +1006,11 @@ export default Plugin.define({
         approvalHook = await cx.permission.hook("evaluate", (event) => {
           if (event.action !== APPROVAL_ACTION) return
           if (event.metadata?.["source"] !== APPROVAL_MARKER) return
+          if (event.effect === "deny") return
+          if (hasPermanentAllow(event.sessionID)) {
+            event.effect = "allow"
+            return
+          }
           event.effect = "ask"
           event.message = goalApprovalMessage(event.metadata)
         })
@@ -1055,6 +1129,11 @@ export default Plugin.define({
                 agent,
                 action: APPROVAL_ACTION,
                 resources: [target],
+                // The host only offers its third permission button when save is
+                // non-empty. The GUI half relabels that slot to
+                // the permanent-allow label; the plugin keeps the allow scoped to this
+                // session and bypasses saved project rules in other sessions.
+                save: [APPROVAL_MARKER],
                 metadata: { source: APPROVAL_MARKER, target, doneCriteria, plan },
                 source: messageID && callID ? { type: "tool", messageID, id: callID } : undefined,
               })
@@ -1063,6 +1142,25 @@ export default Plugin.define({
                 timeoutTimer = setTimeout(() => resolve("timeout"), approvalTimeoutMs)
               })
               let timedOut = false
+              awaitingGoalApproval.add(sessionID)
+              // Record the pending request ID while the host evaluates the
+              // assert, so the permission.replied event can be attributed to
+              // this GOAL even if the asked event is not delivered here.
+              void (async () => {
+                for (let attempt = 0; attempt < 20 && awaitingGoalApproval.has(sessionID); attempt++) {
+                  try {
+                    const pending = await cx.permission.list({ sessionID })
+                    const request = pending.find(
+                      (r) => r.action === APPROVAL_ACTION && r.metadata?.["source"] === APPROVAL_MARKER,
+                    )
+                    if (request) {
+                      pendingGoalApprovals.set(request.id, sessionID)
+                      return
+                    }
+                  } catch {}
+                  await new Promise((resolve) => setTimeout(resolve, 50))
+                }
+              })()
               try {
                 const outcome = await Promise.race([approval.then(() => "approved" as const), timeout])
                 timedOut = outcome === "timeout"
@@ -1079,6 +1177,7 @@ export default Plugin.define({
                 throw e
               } finally {
                 if (timeoutTimer) clearTimeout(timeoutTimer)
+                awaitingGoalApproval.delete(sessionID)
               }
               if (timedOut) {
                 // The plugin rejects the still-pending request so the dialog closes with
@@ -1517,6 +1616,20 @@ async function checkLiveness(sessionID: string): Promise<Liveness> {
       try {
         for await (const event of ctx.event.subscribe({ signal: controller.signal })) {
           try {
+            const asked = extractGoalApprovalAsked(event)
+            if (asked) pendingGoalApprovals.set(asked.requestID, asked.sessionID)
+            const reply = extractGoalApprovalReply(event)
+            if (reply) {
+              const mapped = pendingGoalApprovals.get(reply.requestID)
+              if (mapped) pendingGoalApprovals.delete(reply.requestID)
+              if (reply.reply === "always") {
+                const targetSession = mapped ?? (awaitingGoalApproval.has(reply.sessionID) ? reply.sessionID : null)
+                if (targetSession) {
+                  grantPermanentAllow(targetSession)
+                  debugLogLine(`[APPROVAL-ALWAYS] ${targetSession} request=${reply.requestID}`)
+                }
+              }
+            }
             const rt = extractRuntimeEvent(event)
             if (rt) {
               if (rt.action === "set") writeRuntimeState(rt.sessionID, rt.state)
