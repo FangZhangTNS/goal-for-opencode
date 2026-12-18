@@ -1,0 +1,7 @@
+id = "goal-for-opencode"
+name = "GOAL for OpenCode"
+version = "1.4.4"
+contract = "1.22"
+entry = "init.ts"
+description = "Per-session permanent approval action for pending GOAL creation prompts."
+capabilities = ["server-write"]

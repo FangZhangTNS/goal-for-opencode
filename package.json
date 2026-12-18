@@ -1,9 +1,15 @@
 {
   "name": "goal-for-opencode",
+  "version": "1.4.4",
   "private": true,
   "type": "module",
   "exports": {
     ".": "./index.ts",
-    "./gui-experimental": "./gui-experimental.cjs"
-  }
+    "./gui-experimental": "./gui/plugin.toml"
+  },
+  "files": [
+    "index.ts",
+    "nudge.ts",
+    "gui"
+  ]
 }

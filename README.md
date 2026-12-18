@@ -1,7 +1,7 @@
 # goal-for-opencode
 
-Version: 1.4.3
-Tested with: opencode v2.4.6 (V2 plugin API)
+Version: 1.4.4
+Tested with: opencode v2.6.4 (V2 server API + Rune Psychoscript GUI)
 Repository: https://github.com/FangZhangTNS/goal-for-opencode
 
 I wrote this plugin for my own long OpenCode runs. The agent creates its own
@@ -63,13 +63,13 @@ block to change the limit:
 { "package": "./plugins/goal-for-opencode", "options": { "approvalTimeout": "15m" } }
 ```
 
-Besides Deny and Allow once, the client permission dialog offers a third
-action, permanent allow for this conversation: it approves the current GOAL and remembers the
-choice for the rest of that session, so later GOAL creations in the same
-session open without another prompt. The choice is scoped to the session and
-survives plugin reloads; other sessions still ask. The GUI half
-(`gui-experimental.cjs`) relabels the host's third permission button; the
-server half records the session-scoped allow marker when the host reports an
+Besides Deny and Allow once, the Psychoscript GUI half (`gui/plugin.toml` and
+`gui/init.ts`) displays a compact action bar only while a GOAL approval request
+is pending, offering a per-session permanent allow action: it approves the
+current GOAL and remembers the choice for the rest of that session, so later
+GOAL creations in the same session open without another prompt. The choice is
+scoped to the session and survives plugin reloads; other sessions still ask.
+The server half records the session-scoped allow marker when the host reports an
 `always` reply.
 
 It accepts the same duration forms as `nudgeEvery`, defaults to 10 minutes,
@@ -107,16 +107,16 @@ is `.config\opencode` inside the user profile. If your OpenCode reads a
 different config root, I still write my state under the path above, and the
 log in step 4 is how you see which root I used. I register `goal` through
 `ctx.tool.transform`, so the agent calls it; I did not build a standalone
-human UI (the GUI half only relabels one permission button), and
+human UI (the GUI half only shows an approval bar for pending GOAL prompts), and
 none of my code is a shell command.
 
 ## Install
 
 1. Create `<config>/plugins/goal-for-opencode/` and copy `index.ts`,
-   `nudge.ts`, `package.json` and `gui-experimental.cjs` into it. I load as two
-   TypeScript files and one small GUI bundle and there is no build
-   step; `nudge.ts` holds the duration parser, which I keep separate so it can
-   be tested without a host.
+   `nudge.ts`, `package.json` and the `gui/` folder into it. OpenCode loads
+   both the server TypeScript files and the Psychoscript `gui/plugin.toml`
+   directly with no build step; `nudge.ts` holds the duration parser, which I
+   keep separate so it can be tested without a host.
 2. Add this entry to `<config>/opencode.json`. If the key already exists,
    add my path to that list:
 
@@ -326,6 +326,10 @@ them with the tool, or edit the session JSON by hand.
 
 ## Changes
 
+- 1.4.4 - migrated the desktop GUI half from the removed Electron
+  `gui-experimental.cjs` bundle to a Rune Psychoscript plugin
+  (`gui/plugin.toml` + `gui/init.ts`, contract 1.22) with zero idle UI and
+  en/zh approval actions when a GOAL prompt is pending.
 - 1.4.3 - added the per-session permanent-allow option after Deny and Allow
   once in the GOAL approval prompt. The server plugin records the
   session permission when the host reports an `always` reply and skips later

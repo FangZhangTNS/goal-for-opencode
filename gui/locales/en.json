@@ -1,0 +1,11 @@
+{
+  "banner": "GOAL approval pending",
+  "allowSession": "Allow always (this session)",
+  "allowOnce": "Allow once",
+  "deny": "Deny",
+  "commandTitle": "GOAL: Allow always for this session",
+  "approvedSession": "GOAL approved for this session",
+  "approvedOnce": "GOAL approved once",
+  "denied": "GOAL request denied",
+  "failed": "GOAL approval reply failed"
+}

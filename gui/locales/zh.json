@@ -1,0 +1,11 @@
+{
+  "banner": "GOAL 待确认授权",
+  "allowSession": "永久允许(本对话)",
+  "allowOnce": "仅允许本次",
+  "deny": "拒绝",
+  "commandTitle": "GOAL: 永久允许(本对话)",
+  "approvedSession": "已为本对话永久允许 GOAL",
+  "approvedOnce": "已允许本次 GOAL",
+  "denied": "已拒绝本次 GOAL",
+  "failed": "GOAL 授权提交失败"
+}
