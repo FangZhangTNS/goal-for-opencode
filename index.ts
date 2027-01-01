@@ -2,6 +2,7 @@ import { Plugin } from "@opencode/plugin"
 
 import { DEFAULT_EVERY_MS, formatEvery, parseNudgeEvery, resolveApprovalTimeoutMs, resolveCooldownMs } from "./nudge"
 
+import { randomUUID } from "node:crypto"
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
@@ -13,8 +14,8 @@ import { join } from "node:path"
 // narrow: when a session with open GOALs stops moving, the plugin sends one
 // prompt and lets the agent decide whether to continue or to close the GOAL with a stop rule.
 //
-// The four stop rules the plugin accepts are done / need_human_decision /
-// need_human_action / blocked (with evidence).
+// The five closure conditions share four reason codes. Every closure requires
+// a separate confirmation with a written explanation.
 //
 // The plugin nudges a session at most once per ten minutes. The agent can stretch that per
 // session with the nudgeEvery argument (1m..24h) or switch it off for a wait that
@@ -26,7 +27,7 @@ import { join } from "node:path"
 // Free-form fields (target, doneCriteria, plan, evidence) accept any language;
 // The plugin keeps the tool definition itself English-only.
 
-const VERSION = "1.4.3"
+const VERSION = "1.5.0"
 const LOG = "goal-for-opencode-debug.log"
 const SESSIONS_DIRNAME = "goal-for-opencode-sessions"
 const SCAN_INTERVAL_MS = 60000
@@ -42,6 +43,7 @@ interface Goal {
   doneCriteria?: string
   plan?: string
   status?: GoalStatus
+  pendingClose?: { token: string; doneReason: string }
   doneReason?: string
   evidence?: string
   createdAt?: string
@@ -953,13 +955,58 @@ function parentAwaitingReply(parentMsgs: unknown, childIDs: string[]): boolean {
   return true
 }
 
+const DONE_REASONS = ["done", "need_human_decision", "need_human_action", "blocked"]
+
+export function requestGoalClosure(path: string, gf: GoalFile, args: Record<string, unknown>): string {
+  const { id, doneReason, confirmationToken } = args
+  if (typeof id !== "string" || !id) throw new Error("done requires id")
+  if (typeof doneReason !== "string" || !DONE_REASONS.includes(doneReason)) {
+    throw new Error(`done requires doneReason: ${DONE_REASONS.join(", ")}`)
+  }
+  const g = gf.goals?.find((x) => x?.id === id)
+  if (!g) throw new Error(`GOAL ${id} not found`)
+  if (g.status === "done") return `GOAL ${id} is already closed (${g.doneReason}).`
+
+  const evidence = typeof args.evidence === "string" ? args.evidence.trim() : ""
+  const pending = g.pendingClose
+  if (!pending?.token || pending.doneReason !== doneReason || pending.token !== confirmationToken || !evidence) {
+    // A fresh token ties the next call to this review, even across plugin reloads.
+    const token = randomUUID()
+    g.pendingClose = { token, doneReason }
+    saveGoalFile(path, gf)
+    return [
+      `GOAL ${id} is still open. Are you sure it is ready to close?`,
+      `Target: ${g.target}`,
+      ...(g.doneCriteria ? [`Acceptance criteria: ${g.doneCriteria}`] : []),
+      ...(g.plan ? [`Plan: ${g.plan}`] : []),
+      "Review the work against the original agreement. Can you verify that at least one of these five conditions is met?",
+      "1. A human must make an engineering decision before you can try any further approach (need_human_decision).",
+      "2. You must take screen focus or control the mouse, no alternative exists, and the user has not already authorized GUI clicks for this task (need_human_action).",
+      "3. Technical evidence rules out every viable way to complete the task under the agreed constraints (blocked).",
+      "4. Only a human can remove the blocker, and there is no workaround. Examples include scanning a QR code, completing a CAPTCHA, authorizing a payment, or fixing a hardware issue (need_human_action).",
+      "5. You have completed the agreed goal or plan and met its acceptance criteria (done).",
+      "If none applies or you can still make progress, leave the GOAL open and keep working. Do not ask the user to confirm closure.",
+      `If ${doneReason} applies, call goal again with action="done", id="${id}", doneReason="${doneReason}", confirmationToken="${token}" and a nonempty evidence field.`,
+      "In evidence, explain why this GOAL can close. Cite the verified results or explain what prevents further progress. If the reason changed, request a new review with the correct doneReason.",
+    ].join("\n")
+  }
+
+  delete g.pendingClose
+  g.status = "done"
+  g.doneReason = doneReason
+  g.evidence = evidence
+  g.updatedAt = new Date().toISOString()
+  saveGoalFile(path, gf)
+  return `GOAL ${id} closed (${doneReason}). ${openGoals(gf).length} open remaining.`
+}
+
 const GOAL_TOOL_INPUT = {
   type: "object",
   properties: {
     action: {
       type: "string",
       enum: ["create", "list", "done", "set_children", "set_nudge"],
-      description: "create: open a new GOAL. list: show open GOALs and the current nudge throttle. done: close a GOAL with a stop reason. set_children: replace pendingChildIDs. set_nudge: set the per-session nudge throttle.",
+      description: "create: open a new GOAL. list: show open GOALs and the current nudge throttle. done: request closure, then confirm it in a separate call. set_children: replace pendingChildIDs. set_nudge: set the per-session nudge throttle.",
     },
     target: { type: "string", description: "Goal objective, any language. Required for create." },
     doneCriteria: { type: "string", description: "What counts as achieved, any language. Optional for create." },
@@ -971,10 +1018,11 @@ const GOAL_TOOL_INPUT = {
     id: { type: "string", description: "GOAL id such as g1. Required for done." },
     doneReason: {
       type: "string",
-      enum: ["done", "need_human_decision", "need_human_action", "blocked"],
-      description: "Stop rule. done: achieved. need_human_decision: a major human decision is required. need_human_action: a human must execute it. blocked: unsolvable blocker, evidence required.",
+      enum: DONE_REASONS,
+      description: "done: completed as agreed. need_human_decision: no approach can proceed without a human decision. need_human_action: unavoidable human intervention or unauthorized foreground GUI interaction. blocked: technically impossible.",
     },
-    evidence: { type: "string", description: "Evidence, any language. Required when doneReason is blocked." },
+    confirmationToken: { type: "string", description: "Only for the second done call. Copy the token from the latest review for this GOAL and doneReason." },
+    evidence: { type: "string", description: "Required on every closure confirmation. Explain why the selected condition holds, citing verified results or the unavoidable blocker. Any language." },
     pendingChildIDs: {
       type: "array",
       items: { type: "string" },
@@ -1099,7 +1147,7 @@ export default Plugin.define({
       await ctx.tool.transform(async (editor) => {
         editor.add({
           name: "goal",
-          description: "GOAL tracker for long tasks. Only create a GOAL when the whole task is expected to take over 1 hour, or when the user explicitly asks for a GOAL. Never create a GOAL for a short task (under 1 hour), even if it has several steps. The main agent sets its own GOALs and closes them itself; the tool never closes a GOAL. Actions: create opens a GOAL with target and an optional plan; list shows open GOALs; done closes a GOAL with a stop reason (done, need_human_decision, need_human_action, blocked with evidence); set_children replaces pendingChildIDs after dispatching or reaping subagents; set_nudge changes how often the tool may nudge this session. On create, also write a short PLAN summary (a todo list of the concrete steps) into the plan field. Creating a GOAL may require the user's approval in the client; if the user rejects it, do not retry that GOAL and prefer continuing the work without one. Closing a GOAL never requires approval. While any GOAL is open the session is not finished: never go idle with nothing pending. When the task is expected to idle for a long time (a multi-hour transfer, build or polling wait), pass nudgeEvery such as 2h so the reminder slows down while the GOAL stays open and tracked; closing the GOAL to stop the reminders loses the tracking. If any of the four stop conditions holds (done, need_human_decision, need_human_action, blocked), you must close the GOAL yourself with action done and the matching doneReason before ending the turn. The tool only sends prompts and never closes a GOAL.",
+          description: "GOAL tracker for long tasks. Only create a GOAL when the whole task is expected to take over 1 hour, or when the user explicitly asks for a GOAL. Never create a GOAL for a short task (under 1 hour), even if it has several steps. On create, supply a target and a short plan of concrete steps. Creation may require user approval; if rejected, do not retry that GOAL and prefer continuing without one. Use list to see open GOALs, set_children to replace pendingChildIDs, and set_nudge to adjust reminders (e.g. nudgeEvery: 2h for a long wait). While any GOAL is open, never go idle with nothing pending. To close a GOAL, call done with id and doneReason, then review the five conditions yourself. The first call leaves the GOAL open. Only if a condition holds, confirm in a separate done call with the returned confirmationToken and written evidence before ending the turn. Otherwise keep working. Never ask the user to confirm closure.",
           input: GOAL_TOOL_INPUT,
           execute: async (input, context) => {
             const args = (input ?? {}) as Record<string, unknown>
@@ -1116,7 +1164,7 @@ export default Plugin.define({
               const doneCriteria = typeof args["doneCriteria"] === "string" ? (args["doneCriteria"] as string) : ""
               const plan = typeof args["plan"] === "string" ? (args["plan"] as string).trim() : ""
               // The user approves a new GOAL in the client before the plugin persists it.
-              // Closing a GOAL never passes through here, so `done` stays free.
+              // Closure confirmation is handled by the agent alone.
               if (requireApproval && !approvalReady) {
                 throw new Error("GOAL approval is enabled but the permission hook is unavailable in this build; refusing to open a GOAL")
               }
@@ -1214,21 +1262,7 @@ export default Plugin.define({
               return { content: state + open.map((g) => `[${g.id ?? "?"}] ${g.target ?? ""}${g.doneCriteria ? ` (done when: ${g.doneCriteria})` : ""}${g.plan ? `\n  plan: ${g.plan}` : ""}`).join("\n") }
             }
             if (action === "done") {
-              const id = typeof args["id"] === "string" ? (args["id"] as string) : ""
-              const doneReason = typeof args["doneReason"] === "string" ? (args["doneReason"] as string) : ""
-              const evidence = typeof args["evidence"] === "string" ? (args["evidence"] as string) : ""
-              const valid = ["done", "need_human_decision", "need_human_action", "blocked"]
-              if (!id) throw new Error("done requires id")
-              if (!valid.includes(doneReason)) throw new Error("done requires doneReason: done, need_human_decision, need_human_action, blocked")
-              if (doneReason === "blocked" && !evidence.trim()) throw new Error("blocked requires evidence")
-              const g = gf.goals.find((x) => x && x.id === id)
-              if (!g) throw new Error(`GOAL ${id} not found`)
-              g.status = "done"
-              g.doneReason = doneReason
-              if (evidence) g.evidence = evidence
-              g.updatedAt = new Date().toISOString()
-              saveGoalFile(path, gf)
-              return { content: `GOAL ${id} closed (${doneReason}). ${openGoals(gf).length} open remaining.` }
+              return { content: requestGoalClosure(path, gf, args) }
             }
             if (action === "set_children") {
               const ids = args["pendingChildIDs"]
@@ -1588,7 +1622,7 @@ async function checkLiveness(sessionID: string): Promise<Liveness> {
           // nudges, so the nudge states the cadence when it is not the default.
           const everyNote = typeof gf.nudgeEveryMs === "number" && gf.nudgeEveryMs > 0 ? `\nNudges in this session are throttled to one per ${formatEvery(gf.nudgeEveryMs)}.` : ""
           const lines = open.slice(0, 10).map((g, i) => `${i + 1}. [${g.id ?? "g"}] ${g.target}`).join("\n")
-          const text = `GOAL watchdog: open GOALs detected with no progress in parent or child sessions (${reason}). Main agent, keep going instead of waiting for a human.\nopen GOALs:\n${lines}${stallNote}${moreNote}${everyNote}\nIf any of the four stop conditions holds (done, need_human_decision, need_human_action, blocked), close the corresponding GOAL yourself right now with the goal tool: action done, the matching doneReason, and evidence for blocked. The tool never closes GOALs on its own. Otherwise keep working and update pendingChildIDs with the goal tool.`
+          const text = `GOAL watchdog: open GOALs detected with no progress in parent or child sessions (${reason}).\nopen GOALs:\n${lines}${stallNote}${moreNote}${everyNote}\nKeep working and update pendingChildIDs while progress is possible. If the work is complete or no viable path remains, call goal with action done, id and doneReason. Review the five conditions yourself. Only if one applies, confirm with a second done call using the returned confirmationToken and written evidence. The watchdog never closes GOALs.`
           try {
             await cx.session.prompt({ sessionID: sid, text })
             debugLogLine(`[NUDGE] ${sid} open=${open.length} reason=${reason}`)

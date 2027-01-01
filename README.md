@@ -1,6 +1,6 @@
 # goal-for-opencode
 
-Version: 1.4.4
+Version: 1.5.0
 Tested with: opencode v2.6.4 (V2 server API + Rune Psychoscript GUI)
 Repository: https://github.com/FangZhangTNS/goal-for-opencode
 
@@ -35,7 +35,7 @@ running.
 
 ## Approval
 
-Creating a GOAL is the only action I gate. By default, when the agent calls
+Only GOAL creation asks for user approval. By default, when the agent calls
 `goal` with `action: "create"`, I escalate the call to an `ask` permission
 check and write nothing until the user approves it in the client. The prompt
 shows the target, the done criteria and the plan. A rejection is a normal
@@ -43,7 +43,8 @@ cancelled result, not an error: the GOAL is never created, the agent is told
 not to retry that GOAL, and the copy ranks the next steps: continue without a
 GOAL first, change the target or plan and retry second, ask the user last.
 
-Closing a GOAL (`action: "done"`) never asks.
+Closing a GOAL (`action: "done"`) always requires a second call from the
+agent. The review appears in the tool result and never opens a user dialog.
 
 The gate is on by default. To open GOALs without a prompt, configure the
 plugin entry with options:
@@ -125,7 +126,7 @@ none of my code is a shell command.
 3. Restart every OpenCode process you use: the desktop app and any
    `opencode serve` or CLI service.
 4. Check `<config>/goal-for-opencode-debug.log`:
-   - `[INIT] goal-for-opencode v1.4.1 loaded` missing: I did not load.
+   - `[INIT] goal-for-opencode v1.5.0 loaded` missing: I did not load.
      Check the path, the file, and the V2 plugin API requirement above.
    - First line present but `[INIT] tool=goal registered` missing: I loaded
      but the tool registration failed. Look for a following `[INIT-FAIL]`
@@ -144,7 +145,7 @@ changing the throttle rules.
 I write these files under `<config>`:
 
 - `goal-for-opencode-sessions/<sessionID>.json` - one GOAL file per session:
-  target, doneCriteria, plan, status, doneReason, evidence, and the current
+  target, doneCriteria, plan, status, pendingClose, doneReason, evidence, and the current
   nudge throttle (`nudgeEveryMs`, `nudgeOffAt`).
 - `goal-for-opencode-debug.log` - append-only; I do not rotate it.
 - `goal-for-opencode-state/busy/` - one marker per running tool call.
@@ -166,25 +167,31 @@ a GOAL left open in one project can be nudged while you work in another.
 
 ## Stop rules
 
-I close nothing myself; the agent closes its own GOAL with one of four
-reasons. Only `done` means the work is finished; the other three exist so I
-stop nudging:
+The first `done` call leaves the GOAL open. The agent reviews the target,
+acceptance criteria and plan against five conditions:
 
-- `done` - achieved.
-- `need_human_decision` - a major human decision is required.
-- `need_human_action` - a human must execute it by hand.
-- `blocked` - unsolvable blocker, evidence required.
+1. No approach can proceed without a human engineering decision (`need_human_decision`).
+2. Foreground focus or mouse control is unavoidable and the user has not
+   authorized GUI clicks for this task (`need_human_action`).
+3. Technical evidence rules out all viable approaches (`blocked`).
+4. Only a human can resolve an obstacle such as a QR code, verification
+   challenge, unapproved payment or hardware issue (`need_human_action`).
+5. The goal or plan is complete as agreed (`done`).
 
-I do not verify a `done`: the agent's own report is all I have, and a model
-that wants the nudges to stop can close a GOAL it did not finish.
+If work can continue, leave the GOAL open. Otherwise, confirm in a separate
+`done` call with the same ID and reason, the latest `confirmationToken` and
+a written explanation in `evidence`. Missing or incorrect confirmations start
+a fresh review. Only `done` means the task succeeded. The plugin enforces the
+two calls and a nonblank explanation; the agent must verify the facts.
 
 ## Behavior
 
 - With approval on (the default), `goal` create waits for the user's
   permission decision, at most `approvalTimeout` (default 10m, clamped to
   5m..60m), and writes the GOAL file only after the user approves it. A
-  rejection or a timeout returns a normal cancelled result. `done` never asks,
-  and `requireApproval: false` turns the create gate off.
+  rejection or a timeout returns a normal cancelled result. Setting
+  `requireApproval: false` disables only the creation prompt. Closure review
+  stays mandatory.
 - I scan every 60 s per plugin instance, and at most once per 15 s across
   all instances.
 - I nudge at most once per session per 10 minutes by default. The agent can
@@ -231,7 +238,8 @@ I register `goal` as a host tool that the agent calls; I accept five actions:
   GOAL. `plan` holds a short todo list of the concrete steps. The user must
   approve it in the client unless approval is disabled in the plugin options.
 - `list` - show open GOALs and the current nudge throttle.
-- `done` + `id` + `doneReason` (+ `evidence` when `blocked`) - close a GOAL.
+- `done` + `id` + `doneReason` - request a review. Repeat with
+  `confirmationToken` and `evidence` to confirm closure.
 - `set_children` + `pendingChildIDs` - replace outstanding child session
   IDs after dispatch or when I reap them.
 - `set_nudge` + `nudgeEvery` - change how often I may nudge this session.
@@ -267,6 +275,11 @@ Examples:
     -> Nudges off for session ses_.... Nothing in this plugin will wake it.
 
     goal({ action: "done", id: "g1", doneReason: "done" })
+    -> GOAL g1 is still open. Are you sure it is ready to close?
+       ... review the five conditions ... confirmationToken="<token>" ...
+
+    goal({ action: "done", id: "g1", doneReason: "done",
+           confirmationToken: "<token>", evidence: "Fixed the parser and all 22 tests passed." })
     -> GOAL g1 closed (done). 0 open remaining.
 
 `target`, `doneCriteria`, `plan` and `evidence` accept any language; I keep
@@ -279,8 +292,7 @@ session.
 I put my operating rule into the tool description itself: only create a GOAL
 when the whole task is expected to take over 1 hour, or when the user
 explicitly asks for a GOAL; never for a short task (under 1 hour). It also
-says: "While any GOAL is open the session is not finished: never go idle
-with nothing pending."
+says to keep working while progress is possible.
 The same description tells the model that it must close the GOAL itself
 before ending a turn, that creating a GOAL may need the user's approval,
 and that a rejection must not be retried automatically. That text is visible
@@ -291,11 +303,10 @@ create a GOAL. If a GOAL must exist for a task, say so in the prompt.
 
 My nudge goes through `ctx.session.prompt`, so it lands in the transcript as
 a user message. The wording matters, so I keep the essence here: it opens
-with `GOAL watchdog:`, says "keep going instead of waiting for a human",
-tells the agent to close the GOAL itself with the matching doneReason if a
-stop condition holds, and states that I never close GOALs on my own.
+with `GOAL watchdog:`, tells the agent to keep working while progress is
+possible, and describes the two calls required for closure.
 
-That "keep going" line is deliberate: I exist for runs where the agent stops
+That reminder is deliberate: I exist for runs where the agent stops
 and nobody is watching. It also means that if the agent forgot to close a
 GOAL and has just handed a decision to a person, my nudge pushes it past
 that checkpoint. The stop rules are how the agent prevents this; I cannot
@@ -326,6 +337,8 @@ them with the tool, or edit the session JSON by hand.
 
 ## Changes
 
+- 1.5.0 - added mandatory two-step GOAL closure with an English review of
+  five conditions and a written explanation for every reason code.
 - 1.4.4 - migrated the desktop GUI half from the removed Electron
   `gui-experimental.cjs` bundle to a Rune Psychoscript plugin
   (`gui/plugin.toml` + `gui/init.ts`, contract 1.22) with zero idle UI and

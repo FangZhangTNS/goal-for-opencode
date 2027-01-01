@@ -25,9 +25,73 @@ const {
   isRetryableFailureError,
   isSessionID,
   readActiveRuntimeState,
+  requestGoalClosure,
   saveGoalFile,
   writeRuntimeState,
 } = await import("./index")
+
+describe("GOAL closure confirmation", () => {
+  function withGoals(run: (path: string) => void) {
+    const dir = mkdtempSync(join(tmpdir(), "goal-close-test-"))
+    try {
+      const path = join(dir, "ses_test.json")
+      saveGoalFile(path, {
+        goals: [
+          { id: "g1", target: "Ship", doneCriteria: "Tests pass", plan: "Run tests", status: "open" },
+          { id: "g2", target: "Deploy", status: "open" },
+        ],
+      })
+      run(path)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
+
+  const read = (path: string) => JSON.parse(readFileSync(path, "utf-8"))
+  const token = (reply: string) => reply.match(/confirmationToken="([^"]+)"/)?.[1]
+
+  for (const doneReason of ["done", "need_human_decision", "need_human_action", "blocked"]) {
+    test(`${doneReason} requires a review and a written explanation in a second call`, () => {
+      withGoals((path) => {
+        const args = { id: "g1", doneReason }
+        const review = requestGoalClosure(path, read(path), args)
+        expect(review).toContain("Are you sure")
+        expect(review).toContain("Acceptance criteria: Tests pass")
+        expect(review).toContain("Plan: Run tests")
+        expect(review.match(/^\d\. /gm)).toHaveLength(5)
+        expect(review).toContain("keep working")
+        expect(review).not.toMatch(/[^\x00-\x7f]/)
+        expect(read(path).goals[0].status).toBe("open")
+        const blank = requestGoalClosure(path, read(path), { ...args, confirmationToken: token(review), evidence: " \n" })
+        expect(read(path).goals[0].status).toBe("open")
+        const confirm = { ...args, confirmationToken: token(blank), evidence: "  Verified result.  " }
+        expect(requestGoalClosure(path, read(path), confirm)).toContain("1 open remaining")
+        const saved = read(path).goals[0]
+        expect(saved.status).toBe("done")
+        expect(saved.doneReason).toBe(doneReason)
+        expect(saved.evidence).toBe("Verified result.")
+        expect(saved.pendingClose).toBeUndefined()
+        expect(requestGoalClosure(path, read(path), { ...confirm, evidence: "Replacement" })).toContain("already closed")
+        expect(read(path).goals[0]).toEqual(saved)
+      })
+    })
+  }
+
+  test("rejects prefilled, cross-goal, mismatched and superseded confirmations", () => {
+    withGoals((path) => {
+      const args = { id: "g1", doneReason: "done", evidence: "Tests passed." }
+      const first = requestGoalClosure(path, read(path), { ...args, confirmationToken: "guessed" })
+      const confirm = { ...args, confirmationToken: token(first) }
+      expect(confirm.confirmationToken).toBeTruthy()
+      expect(requestGoalClosure(path, read(path), { ...confirm, id: "g2" })).toContain("still open")
+      expect(requestGoalClosure(path, read(path), { ...confirm, doneReason: "blocked" })).toContain("still open")
+      const next = requestGoalClosure(path, read(path), args)
+      expect(token(next)).not.toBe(confirm.confirmationToken)
+      expect(requestGoalClosure(path, read(path), confirm)).toContain("still open")
+      expect(read(path).goals.map((g: { status: string }) => g.status)).toEqual(["open", "open"])
+    })
+  })
+})
 
 describe("goal-for-opencode stability patches", () => {
   test("isSessionID accepts hyphens and underscores and rejects invalid IDs", () => {
